@@ -16,9 +16,11 @@ import {
   buildNumber,
   builtApp,
   generateProject,
+  postInstallEnv,
   requireToolchain,
   runHook,
 } from './build.js';
+import { gitStamp, stampSetting } from './git.js';
 import type { Project } from './project.js';
 import {
   bootSimulator,
@@ -107,6 +109,7 @@ export async function simInstall(
   await generateProject(boundary, project);
   await runHook(boundary, project, 'preBuild');
 
+  const stamp = gitStamp(boundary, project.root);
   const request = {
     configuration,
     suffix: options.suffix,
@@ -117,6 +120,7 @@ export async function simInstall(
     derivedDataPath: derivedData,
     destination: `platform=iOS Simulator,id=${simulator.udid}`,
     buildNumber: buildNumber(boundary),
+    gitSha: stampSetting(stamp),
     verbose: options.verbose,
   };
   await build(boundary, project, request);
@@ -130,6 +134,23 @@ export async function simInstall(
     await installApp(boundary, simulator, appPath);
     await launchApp(boundary, simulator, bundleId);
   });
+
+  await runHook(
+    boundary,
+    project,
+    'postInstall',
+    postInstallEnv({
+      destination: 'simulator',
+      device: {
+        name: simulator.name,
+        udid: simulator.udid,
+        model: simulator.deviceTypeIdentifier.split('.').pop() ?? '',
+      },
+      bundleId,
+      buildNumber: request.buildNumber,
+      stamp,
+    }),
+  );
 
   if (options.suffix && !localCredentials(boundary, config)) {
     report.note(

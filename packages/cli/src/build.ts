@@ -11,6 +11,7 @@ import { localCredentials } from './asc.js';
 import type { Boundary, CommandResult } from './boundary.js';
 import { resolveTargets } from './bundle-ids.js';
 import type { Config } from './config.js';
+import type { GitStamp } from './git.js';
 import { fail, type Project } from './project.js';
 import { projectSpecName, ungeneratedAdvice } from './project-layout.js';
 import { signSettings, variantSettings, type SigningProfiles } from './signing.js';
@@ -245,7 +246,8 @@ export async function generateProject(boundary: Boundary, project: Project): Pro
 export async function runHook(
   boundary: Boundary,
   project: Project,
-  which: 'preBuild' | 'postBuild',
+  which: keyof Config['hooks'],
+  env?: Record<string, string>,
 ): Promise<void> {
   const command = project.config.hooks[which];
   if (!command) return;
@@ -254,6 +256,7 @@ export async function runHook(
     const result = await boundary.exec.run('/bin/sh', ['-c', command], {
       cwd: project.root,
       allowFail: true,
+      ...(env ? { env } : {}),
     });
     if (!result.ok) {
       const tail = (result.stderr || result.stdout).trim().split('\n').slice(-20).join('\n');
@@ -263,6 +266,31 @@ export async function runHook(
     }
   });
 }
+
+export interface InstalledApp {
+  destination: 'device' | 'simulator';
+  device: { name: string; udid: string; model: string };
+  bundleId: string;
+  buildNumber: string;
+  stamp: GitStamp | null;
+}
+
+/**
+ * What a `postInstall` hook reads: one install, on one device.
+ *
+ * The full commit, not the short stamp, so a hook can address the commit on a
+ * forge without asking git again. Empty when the checkout is not a repository.
+ */
+export const postInstallEnv = (installed: InstalledApp): Record<string, string> => ({
+  JETBRIDGE_DESTINATION: installed.destination,
+  JETBRIDGE_DEVICE_NAME: installed.device.name,
+  JETBRIDGE_DEVICE_UDID: installed.device.udid,
+  JETBRIDGE_DEVICE_MODEL: installed.device.model,
+  JETBRIDGE_BUNDLE_ID: installed.bundleId,
+  JETBRIDGE_BUILD_NUMBER: installed.buildNumber,
+  JETBRIDGE_GIT_COMMIT: installed.stamp?.sha ?? '',
+  JETBRIDGE_GIT_DIRTY: installed.stamp?.dirty ? 'true' : 'false',
+});
 
 /**
  * The build number is a bare epoch and looks like nothing, so the line that

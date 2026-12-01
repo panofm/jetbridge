@@ -234,6 +234,21 @@ describe('simInstall', () => {
     expect(lines).toContain('/bin/sh -c echo after');
   });
 
+  it('reports the simulator to a postInstall hook', async () => {
+    const hooked = projectFrom('/w/jetbridge.config.json', {
+      ...config,
+      hooks: { postInstall: 'stamp' },
+    });
+    const boundary = boundaryFor('wave');
+    await simInstall(boundary, hooked, { suffix: 'wave', displayName: 'Acme Wave' });
+    const hook = boundary.calls.find((c) => c.args.join(' ') === '-c stamp')!;
+    expect(hook.options.env).toMatchObject({
+      JETBRIDGE_DESTINATION: 'simulator',
+      JETBRIDGE_DEVICE_UDID: 'UDID-BOOTED',
+      JETBRIDGE_BUNDLE_ID: 'io.acme.app.dev.wave',
+    });
+  });
+
   /**
    * A fresh clone of a generated project: `project.yml` is committed and the
    * `.xcodeproj` is not. Refusing here would refuse the exact run jetbridge was

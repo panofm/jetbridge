@@ -27,6 +27,7 @@ import {
 } from './build.js';
 import type { Config, OtaConfig } from './config.js';
 import { assertVariantEntitlements, withEntitlementSwap } from './entitlements.js';
+import { gitStamp, stampSetting } from './git.js';
 import {
   escapeHtml,
   itmsServicesUrl,
@@ -527,6 +528,7 @@ export interface OtaOptions {
   suffix: string;
   displayName: string;
   configuration?: string;
+  /** Overrides the stamp read from the checkout. */
   gitSha?: string;
   /** Injected by tests. Production uses the AWS SDK client. */
   s3?: S3Factory;
@@ -646,7 +648,7 @@ export async function otaInstall(
     buildNumber: buildNumber(boundary),
     verbose: options.verbose,
     profileType: PROFILE_TYPES[ota.exportMethod],
-    ...(options.gitSha ? { gitSha: options.gitSha } : {}),
+    gitSha: options.gitSha ?? stampSetting(gitStamp(boundary, project.root)),
   };
   await withEntitlementSwap(
     boundary,

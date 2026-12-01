@@ -39,6 +39,8 @@ interface DeviceSpec {
   udid?: string;
   serial?: string;
   deviceType?: string;
+  marketingName?: string;
+  productType?: string;
   transport?: string;
   pairingState?: string;
   tunnelState?: string;
@@ -51,6 +53,8 @@ const device = (spec: DeviceSpec = {}): DevicectlDevice => ({
     deviceType: spec.deviceType ?? 'iPhone',
     ...(spec.udid === undefined ? {} : { udid: spec.udid }),
     ...(spec.serial === undefined ? {} : { serialNumber: spec.serial }),
+    ...(spec.marketingName === undefined ? {} : { marketingName: spec.marketingName }),
+    ...(spec.productType === undefined ? {} : { productType: spec.productType }),
   },
   connectionProperties: {
     ...(spec.transport === undefined ? {} : { transportType: spec.transport }),
@@ -230,9 +234,20 @@ describe('resolveTargets', () => {
       '',
     );
     expect(targets).toEqual([
-      { id: 'DEV-A', name: 'iPhone A', udid: 'UDID-A', cabled: true },
-      { id: 'DEV-B', name: 'iPhone B', udid: 'UDID-B', cabled: false },
+      { id: 'DEV-A', name: 'iPhone A', udid: 'UDID-A', cabled: true, model: '' },
+      { id: 'DEV-B', name: 'iPhone B', udid: 'UDID-B', cabled: false, model: '' },
     ]);
+  });
+
+  it('names the model, falling back to the product type', () => {
+    const targets = resolveTargets(
+      [
+        cabled({ marketingName: 'iPhone 16 Pro', productType: 'iPhone17,1' }),
+        overWifi({ productType: 'iPhone16,2' }),
+      ],
+      '',
+    );
+    expect(targets.map((t) => t.model)).toEqual(['iPhone 16 Pro', 'iPhone16,2']);
   });
 
   it('takes a Wi-Fi device even when another is cabled', () => {
@@ -285,7 +300,13 @@ describe('resolveTargets', () => {
 });
 
 describe('describeTargets', () => {
-  const target = (name: string, cabled: boolean) => ({ id: name, name, udid: name, cabled });
+  const target = (name: string, cabled: boolean) => ({
+    id: name,
+    name,
+    udid: name,
+    cabled,
+    model: '',
+  });
 
   it('is a bare list when every device is on a cable', () => {
     expect(describeTargets([target('iPhone A', true), target('iPhone B', true)])).toBe(

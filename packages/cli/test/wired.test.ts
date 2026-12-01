@@ -372,6 +372,55 @@ describe('a successful run', () => {
     );
   });
 
+  it('stamps the commit and reports each installed phone to postInstall', async () => {
+    const hooked = projectFrom(
+      '/w/jetbridge.config.json',
+      testConfig({ hooks: { postInstall: 'stamp' } }),
+    );
+    const sha = 'c0ffee0'.padEnd(40, '0');
+    const devices = [
+      {
+        ...device('DEV-A', 'iPhone A'),
+        hardwareProperties: {
+          deviceType: 'iPhone',
+          udid: 'UDID-DEV-A',
+          marketingName: 'iPhone 16',
+        },
+      },
+      device('DEV-B', 'iPhone B'),
+    ];
+    const boundary = boundaryFor(devices, {
+      commands: [
+        { match: ['command', '-v'] },
+        { match: ['git', 'rev-parse', 'HEAD'], stdout: `${sha}\n` },
+        { match: ['git', 'status'] },
+        { match: ['xcrun', 'devicectl', 'list', 'devices'] },
+        { match: ['xcodebuild', 'build'] },
+        installStub('DEV-A'),
+        installStub('DEV-B', 1),
+        { match: ['/bin/sh', '-c', 'stamp'] },
+      ],
+    });
+    await expect(wiredInstall(boundary, hooked, plain)).rejects.toThrow(/1 of 2 installs failed/);
+
+    const build = boundary.calls.find((c) => c.command === 'xcodebuild')!;
+    expect(build.args).toContain('JETBRIDGE_GIT_SHA=c0ffee0');
+    // Only the phone that took the build is reported, and only once every install has run.
+    const hooks = boundary.calls.filter((c) => c.command === '/bin/sh');
+    expect(hooks).toHaveLength(1);
+    expect(boundary.calls.indexOf(hooks[0]!)).toBeGreaterThan(
+      boundary.calls.findIndex((c) => c.args.includes('DEV-B')),
+    );
+    expect(hooks[0]!.options.env).toMatchObject({
+      JETBRIDGE_DESTINATION: 'device',
+      JETBRIDGE_DEVICE_NAME: 'iPhone A',
+      JETBRIDGE_DEVICE_UDID: 'UDID-DEV-A',
+      JETBRIDGE_DEVICE_MODEL: 'iPhone 16',
+      JETBRIDGE_GIT_COMMIT: sha,
+      JETBRIDGE_GIT_DIRTY: 'false',
+    });
+  });
+
   it('never touches the project file for a plain build', async () => {
     const boundary = boundaryFor([device('DEV-A', 'iPhone A')]);
     await wiredInstall(boundary, project, plain);

@@ -17,6 +17,10 @@ export interface DevicectlDevice {
     platform?: string;
     deviceType?: string;
     serialNumber?: string;
+    /** `iPhone 16 Pro`. */
+    marketingName?: string;
+    /** `iPhone17,1` — present when the marketing name is not. */
+    productType?: string;
     /** The Apple UDID a provisioning profile lists — NOT `identifier`. */
     udid?: string;
   };
@@ -98,6 +102,8 @@ export interface InstallTarget {
   udid: string;
   /** Attached by cable. A Wi-Fi install is minutes rather than seconds. */
   cabled: boolean;
+  /** `iPhone 16 Pro`, or the product type when devicectl gives no name. */
+  model: string;
 }
 
 /** `DEV-A  iPhone A  [wired]`, for an error that has no header to point at. */
@@ -173,5 +179,6 @@ export function resolveTargets(devices: DevicectlDevice[], deviceFilter: string)
     name: nameOf(device),
     udid: udidOf(device),
     cabled: isCabled(device),
+    model: device.hardwareProperties?.marketingName ?? device.hardwareProperties?.productType ?? '',
   }));
 }

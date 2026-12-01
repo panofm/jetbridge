@@ -174,6 +174,12 @@ const hooksSchema = z.object({
    */
   preBuild: z.string().min(1).optional(),
   postBuild: z.string().min(1).optional(),
+  /**
+   * Once per device or simulator the app landed on, after `install`. Reads the
+   * install from `JETBRIDGE_*` variables — see `postInstallEnv`. `link` has no
+   * install to report: the phone installs from the link later.
+   */
+  postInstall: z.string().min(1).optional(),
 });
 
 const credentialsSchema = z.object({
