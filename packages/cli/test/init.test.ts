@@ -922,3 +922,38 @@ describe('the repair pass', () => {
     expect(result.configPath).toBe('/repo/jetbridge.config.json');
   });
 });
+
+describe('init with a publisher', () => {
+  it('writes ota.publisher, asks nothing about a bucket and skips the round trip', async () => {
+    const h = harness();
+    let checked = false;
+    const check: OtaRoundTrip = async () => {
+      checked = true;
+      return { ok: true, detail: 'unused' };
+    };
+    const { result, prompts } = await run(
+      h,
+      {},
+      {
+        yes: true,
+        otaPublisher: 'https://api.figura.test/v1/ota/builds',
+        otaPublisherToken: 'FIGURA_TOKEN',
+      },
+      check,
+    );
+    expect(prompts.asked).toEqual([]);
+    expect(checked).toBe(false);
+    expect(result.config?.ota?.publisher).toEqual({
+      url: 'https://api.figura.test/v1/ota/builds',
+      token: '${FIGURA_TOKEN}',
+    });
+    expect(result.config?.ota?.storage).toBeUndefined();
+  });
+
+  it('refuses a plain-http publisher', async () => {
+    const h = harness();
+    await expect(run(h, {}, { yes: true, otaPublisher: 'http://figura.test/x' })).rejects.toThrow(
+      /https/,
+    );
+  });
+});

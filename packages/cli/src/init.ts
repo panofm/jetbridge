@@ -64,6 +64,8 @@ export interface ConfigInput {
     publicBaseUrl: string;
     access: OtaAccess;
   };
+  /** A publisher in place of a bucket; `token` is a variable NAME. */
+  otaPublisher?: { url: string; token: string };
 }
 
 /** Whether an install URL carries an unguessable segment. Both are real answers. */
@@ -111,6 +113,13 @@ export function assembleConfig(input: ConfigInput): Record<string, unknown> {
       ascKeyId: envRefFor(input.credentials.ascKeyId),
       ascIssuerId: envRefFor(input.credentials.ascIssuerId),
     },
+    ...(input.otaPublisher
+      ? {
+          ota: {
+            publisher: { url: input.otaPublisher.url, token: envRefFor(input.otaPublisher.token) },
+          },
+        }
+      : {}),
     ...(input.ota
       ? {
           ota: {
@@ -302,6 +311,10 @@ export interface InitOptions {
   otaPublicBaseUrl?: string;
   /** `path` or `none`; validated here so a typo cannot reach the config. */
   otaAccess?: string;
+  /** Publish through this server instead of a bucket; skips every bucket question. */
+  otaPublisher?: string;
+  /** The variable holding the publisher token. Defaults to JETBRIDGE_PUBLISH_TOKEN. */
+  otaPublisherToken?: string;
 }
 
 export interface InitDeps {
@@ -567,15 +580,26 @@ async function create(
         });
   }
 
+  let otaPublisher: ConfigInput['otaPublisher'];
+  if (options.otaPublisher) {
+    const problem = httpsProblem(options.otaPublisher);
+    if (problem) fail(`--ota-publisher ${problem}`);
+    otaPublisher = {
+      url: options.otaPublisher,
+      token: options.otaPublisherToken ?? 'JETBRIDGE_PUBLISH_TOKEN',
+    };
+  }
+
   const wantsOta =
-    options.ota ??
-    (auto
-      ? false
-      : await prompts.confirm({
-          name: 'ota.enabled',
-          message: 'Deliver builds over the air to your own bucket?',
-          initial: false,
-        }));
+    !otaPublisher &&
+    (options.ota ??
+      (auto
+        ? false
+        : await prompts.confirm({
+            name: 'ota.enabled',
+            message: 'Deliver builds over the air to your own bucket?',
+            initial: false,
+          })));
 
   let ota: ConfigInput['ota'];
   if (wantsOta) {
@@ -659,6 +683,7 @@ async function create(
     targets,
     credentials: { ascKeyId, ascIssuerId },
     ...(ota ? { ota } : {}),
+    ...(otaPublisher ? { otaPublisher } : {}),
   });
 
   const result = await finish(boundary, deps, configPath, raw, auto, options, []);

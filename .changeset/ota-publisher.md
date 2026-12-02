@@ -9,3 +9,4 @@
 - The build record carries the full commit and the repository, so the server can link the build to its pull request.
 - The protocol is in `docs/publisher.md`. Configs that use `ota.storage` behave as before.
 - `postLink` receives the publisher's build id as `JETBRIDGE_PUBLISH_ID` (Figura: `bld_…`).
+- `jetbridge init --ota-publisher <url>` writes `ota.publisher` with no bucket questions, so a build service can configure a repository that has no config yet.

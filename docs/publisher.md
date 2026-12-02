@@ -11,6 +11,8 @@ By default `jetbridge link` uploads to a bucket you own (`ota.storage`). Set `ot
 }
 ```
 
+`jetbridge init --yes --ota-publisher <url> [--ota-publisher-token <VAR>]` writes this block without prompts, which lets a build service set up a repository that has no config yet.
+
 `token` is the name of an environment variable, never its value. The default is `${JETBRIDGE_PUBLISH_TOKEN}`. Set exactly one of `ota.storage` and `ota.publisher`. `jetbridge reindex` works only with `ota.storage`.
 
 ## The protocol
