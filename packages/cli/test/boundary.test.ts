@@ -67,10 +67,17 @@ describe('exec.run', () => {
     expect(result.stdout).toBe('from stdin');
   });
 
-  it('does not reject when the binary cannot be spawned at all', async () => {
-    // Only the no-throw half is asserted. What `ok` should be for a spawn
-    // failure is a live defect — see the note in the divergences block below.
-    await expect(boundary.exec.run('jetbridge-no-such-binary', [])).resolves.toBeDefined();
+  it('fails, and says why, when the binary cannot be spawned', async () => {
+    const result = await boundary.exec.run('jetbridge-no-such-binary', []);
+    expect(result).toMatchObject({ ok: false, code: null });
+    expect(result.stderr).toContain('jetbridge-no-such-binary');
+  });
+
+  it('fails when the process is killed or times out', async () => {
+    const killed = await boundary.exec.run('sh', ['-c', 'kill -9 $$']);
+    expect(killed).toMatchObject({ ok: false, code: null });
+    const timedOut = await boundary.exec.run('sleep', ['5'], { timeoutMs: 50 });
+    expect(timedOut).toMatchObject({ ok: false, code: null });
   });
 });
 
@@ -86,6 +93,12 @@ describe('exec.runSync', () => {
     const result = boundary.exec.runSync('sh', ['-c', 'exit 3']);
     expect(result.ok).toBe(false);
     expect(result.code).toBe(3);
+  });
+
+  it('fails when the binary cannot be spawned', () => {
+    const result = boundary.exec.runSync('jetbridge-no-such-binary', []);
+    expect(result).toMatchObject({ ok: false, code: null });
+    expect(result.stderr).toContain('jetbridge-no-such-binary');
   });
 
   it('captures stderr, and honours cwd, env and input like the async form', () => {
@@ -310,21 +323,6 @@ filesystemContract('the in-memory fake', () => {
   const fake = fakeBoundary({ cwd: '/root' });
   fake.fs.mkdirp('/root');
   return { fs: fake.fs, root: '/root', cleanup: () => {} };
-});
-
-describe('a spawn failure is reported as success', () => {
-  /**
-   * NOT a pinned contract — a defect, recorded so it is not lost. `asResult`
-   * coalesces a missing `exitCode` to 0, and execa leaves `exitCode` undefined
-   * when the process never started (ENOENT, EACCES). So an uninstalled tool
-   * comes back `ok: true` with empty output, and the caller carries on as if it
-   * had run. The fake has no equivalent path: an unstubbed command is code 127.
-   */
-  it('is what happens today, for both the async and the sync form', async () => {
-    expect((await boundary.exec.run('jetbridge-no-such-binary', [])).ok).toBe(true);
-    expect(boundary.exec.runSync('jetbridge-no-such-binary', []).ok).toBe(true);
-    expect((await boundary.exec.run('jetbridge-no-such-binary', [])).code).toBeNull();
-  });
 });
 
 describe('known divergences between the real filesystem and the fake', () => {

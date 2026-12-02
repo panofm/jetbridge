@@ -38,7 +38,7 @@ export interface RunOptions {
 
 export interface CommandResult {
   ok: boolean;
-  /** null when the process was killed by a signal. */
+  /** null when the process never started, was killed by a signal, or timed out. */
   code: number | null;
   stdout: string;
   stderr: string;
@@ -123,11 +123,18 @@ const asResult = (r: {
   exitCode?: number | undefined;
   stdout?: unknown;
   stderr?: unknown;
+  shortMessage?: string | undefined;
 }): CommandResult => ({
-  ok: (r.exitCode ?? 0) === 0,
+  // No exit code means it never started, was killed or timed out — never success.
+  ok: r.exitCode === 0,
   code: r.exitCode ?? null,
   stdout: typeof r.stdout === 'string' ? r.stdout : '',
-  stderr: typeof r.stderr === 'string' ? r.stderr : '',
+  stderr:
+    typeof r.stderr === 'string' && r.stderr
+      ? r.stderr
+      : r.exitCode === undefined
+        ? (r.shortMessage ?? '')
+        : '',
 });
 
 export const nodeFileSystem: FileSystem = {
