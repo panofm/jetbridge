@@ -1,5 +1,11 @@
 # jetbridge
 
+## 0.1.0-rc.5
+
+### Patch Changes
+
+- [`575bdaa`](https://github.com/panofm/jetbridge/commit/575bdaa31c8293713dccfbcccefb1918acbf4a35) Thanks [@adamazad](https://github.com/adamazad)! - A command that is missing, killed or timed out now fails its step. Before, `link` and `install` could report `xcodegen` as done on a machine that does not have it.
+
 ## 0.1.0-rc.4
 
 ### Minor Changes
