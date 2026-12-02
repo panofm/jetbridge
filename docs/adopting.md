@@ -124,6 +124,37 @@ These names are fixed. Your project consumes them as they are — there is nothi
 
 The profile setting name is built from the extension's own bundle-id segment, uppercased: a target whose id is `io.acme.app.dev.uploadwidget` gets `JETBRIDGE_PROFILE_UPLOADWIDGET`. The app itself, which owns the base id, gets `JETBRIDGE_PROFILE_APP`.
 
+## Hooks
+
+`hooks` holds shell commands, run in the project root. `preBuild` and `postBuild` run around the build in `install` and `link`. `postInstall` runs once for each device or simulator that took the build in `install`, after every install has run, and reads the install from its environment:
+
+| Variable                 | Value                                     |
+| ------------------------ | ----------------------------------------- |
+| `JETBRIDGE_DESTINATION`  | `device` or `simulator`                   |
+| `JETBRIDGE_DEVICE_NAME`  | `Ada's iPhone`                            |
+| `JETBRIDGE_DEVICE_MODEL` | `iPhone 16 Pro`, or the product type      |
+| `JETBRIDGE_DEVICE_UDID`  | the device's UDID                         |
+| `JETBRIDGE_BUNDLE_ID`    | `io.acme.app.dev.wave`                    |
+| `JETBRIDGE_BUILD_NUMBER` | the build's `CFBundleVersion`             |
+| `JETBRIDGE_GIT_COMMIT`   | the full commit SHA, or empty outside git |
+| `JETBRIDGE_GIT_DIRTY`    | `true` when tracked files had changes     |
+
+`link` runs no `postInstall`: the phone installs from the link later, out of jetbridge's sight. It runs `postLink` instead, once the build is published and its manifest answers over HTTPS:
+
+| Variable                 | Value                                     |
+| ------------------------ | ----------------------------------------- |
+| `JETBRIDGE_INSTALL_URL`  | the build's install page                  |
+| `JETBRIDGE_MANIFEST_URL` | its `itms-services` manifest              |
+| `JETBRIDGE_INDEX_URL`    | the page listing every build              |
+| `JETBRIDGE_BUNDLE_ID`    | `io.acme.app.dev.wave`                    |
+| `JETBRIDGE_VERSION`      | `CFBundleShortVersionString`              |
+| `JETBRIDGE_BUILD_NUMBER` | the build's `CFBundleVersion`             |
+| `JETBRIDGE_BRANCH`       | the branch it was built from              |
+| `JETBRIDGE_GIT_COMMIT`   | the full commit SHA, or empty outside git |
+| `JETBRIDGE_GIT_DIRTY`    | `true` when tracked files had changes     |
+
+A hook that fails fails the command.
+
 ### With xcconfig files
 
 Add these lines to the xcconfig your app target uses.

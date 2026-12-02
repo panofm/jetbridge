@@ -16,6 +16,7 @@ import {
   generateProject,
   productPath,
   requireToolchain,
+  postInstallEnv,
   runHook,
   settingsArgs,
   type BuildRequest,
@@ -429,6 +430,33 @@ describe('runHook', () => {
     const project = projectOf({ hooks: { preBuild: 'pre', postBuild: 'post' } });
     await runHook(boundary, project, 'postBuild');
     expect(boundary.calls[0]!.args).toEqual(['-c', 'post']);
+  });
+
+  it('passes the install to a postInstall hook through its environment', async () => {
+    const boundary = fakeBoundary({ commands: [{ match: ['/bin/sh'] }] });
+    const project = projectOf({ hooks: { postInstall: 'stamp' } });
+    await runHook(
+      boundary,
+      project,
+      'postInstall',
+      postInstallEnv({
+        destination: 'device',
+        device: { name: 'iPhone A', udid: 'UDID-A', model: 'iPhone 16 Pro' },
+        bundleId: 'io.acme.app.dev',
+        buildNumber: '1700000000',
+        stamp: { sha: 'a'.repeat(40), shortSha: 'aaaaaaa', dirty: true },
+      }),
+    );
+    expect(boundary.calls[0]!.options.env).toEqual({
+      JETBRIDGE_DESTINATION: 'device',
+      JETBRIDGE_DEVICE_NAME: 'iPhone A',
+      JETBRIDGE_DEVICE_UDID: 'UDID-A',
+      JETBRIDGE_DEVICE_MODEL: 'iPhone 16 Pro',
+      JETBRIDGE_BUNDLE_ID: 'io.acme.app.dev',
+      JETBRIDGE_BUILD_NUMBER: '1700000000',
+      JETBRIDGE_GIT_COMMIT: 'a'.repeat(40),
+      JETBRIDGE_GIT_DIRTY: 'true',
+    });
   });
 
   it('fails with the exit code and the command that produced it', async () => {

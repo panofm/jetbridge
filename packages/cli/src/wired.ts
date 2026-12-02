@@ -11,11 +11,13 @@ import {
   buildNumber,
   builtApp,
   generateProject,
+  postInstallEnv,
   requireToolchain,
   runHook,
 } from './build.js';
 import { describeTargets, pairedDevices, resolveTargets, type InstallTarget } from './devices.js';
 import { assertVariantEntitlements, withEntitlementSwap } from './entitlements.js';
+import { gitStamp, stampSetting } from './git.js';
 import { fail, type Project } from './project.js';
 import { provisionVariant } from './provision.js';
 import { cachedSigning, type SigningProfiles } from './signing.js';
@@ -221,6 +223,7 @@ export async function wiredInstall(
 
   await runHook(boundary, project, 'preBuild');
 
+  const stamp = gitStamp(boundary, project.root);
   const request = {
     configuration,
     suffix: options.suffix,
@@ -229,6 +232,7 @@ export async function wiredInstall(
     derivedDataPath: derivedData,
     destination: 'generic/platform=iOS',
     buildNumber: buildNumber(boundary),
+    gitSha: stampSetting(stamp),
     verbose: options.verbose,
   };
   // The swap is restored the moment the build returns — before the install runs
@@ -244,6 +248,7 @@ export async function wiredInstall(
   await runHook(boundary, project, 'postBuild');
 
   const failures: string[] = [];
+  const installed: InstallTarget[] = [];
   for (const target of targets) {
     const step = report.begin('install', target.name);
     const result = await boundary.exec.run(
@@ -254,10 +259,27 @@ export async function wiredInstall(
     step.data({ device: { id: target.id, name: target.name }, bundleId, appPath });
     if (result.ok) {
       step.ok();
+      installed.push(target);
     } else {
       step.fail();
       failures.push(target.name);
     }
+  }
+  // After every install, not between them: a failing hook must not cost the
+  // next phone its build.
+  for (const target of installed) {
+    await runHook(
+      boundary,
+      project,
+      'postInstall',
+      postInstallEnv({
+        destination: 'device',
+        device: { name: target.name, udid: target.udid, model: target.model },
+        bundleId,
+        buildNumber: request.buildNumber,
+        stamp,
+      }),
+    );
   }
   if (failures.length > 0) {
     fail(`${failures.length} of ${targets.length} installs failed: ${failures.join(', ')}`);

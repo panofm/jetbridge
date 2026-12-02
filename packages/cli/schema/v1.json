@@ -77,6 +77,14 @@
           "minLength": 1,
           "type": "string"
         },
+        "postInstall": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "postLink": {
+          "minLength": 1,
+          "type": "string"
+        },
         "preBuild": {
           "minLength": 1,
           "type": "string"

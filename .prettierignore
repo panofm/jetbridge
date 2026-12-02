@@ -3,3 +3,4 @@
 **/fixtures/*.json
 **/node_modules/
 bun.lock
+.changeset/pre.json
