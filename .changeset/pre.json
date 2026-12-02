@@ -7,6 +7,8 @@
   "changesets": [
     "app-by-product-name",
     "cold-pandas-argue",
-    "paginate-listings"
+    "ota-publisher",
+    "paginate-listings",
+    "post-install-hook"
   ]
 }
