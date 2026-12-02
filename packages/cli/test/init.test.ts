@@ -620,7 +620,7 @@ describe('over-the-air delivery', () => {
         prefix: 'builds',
       },
     ]);
-    expect(result.config?.ota?.storage.bucket).toBe('acme-builds');
+    expect(result.config?.ota?.storage?.bucket).toBe('acme-builds');
     expect(h.logs.join('\n')).toContain('uploaded, fetched back and deleted');
   });
 
@@ -630,7 +630,7 @@ describe('over-the-air delivery', () => {
     const { result } = await run(h, { ...otaAnswers, 'ota.continue': true }, {}, check);
     expect(h.logs.join('\n')).toContain('could not be verified: 403 from the public URL');
     expect(result.status).toBe('written');
-    expect(result.config?.ota?.storage.publicBaseUrl).toBe('https://builds.example.com');
+    expect(result.config?.ota?.storage?.publicBaseUrl).toBe('https://builds.example.com');
   });
 
   it('writes nothing when a failed round trip is not accepted', async () => {
@@ -920,5 +920,40 @@ describe('the repair pass', () => {
     const { result } = await run(h, fullAnswers);
     expect(result.status).toBe('written');
     expect(result.configPath).toBe('/repo/jetbridge.config.json');
+  });
+});
+
+describe('init with a publisher', () => {
+  it('writes ota.publisher, asks nothing about a bucket and skips the round trip', async () => {
+    const h = harness();
+    let checked = false;
+    const check: OtaRoundTrip = async () => {
+      checked = true;
+      return { ok: true, detail: 'unused' };
+    };
+    const { result, prompts } = await run(
+      h,
+      {},
+      {
+        yes: true,
+        otaPublisher: 'https://api.figura.test/v1/ota/builds',
+        otaPublisherToken: 'FIGURA_TOKEN',
+      },
+      check,
+    );
+    expect(prompts.asked).toEqual([]);
+    expect(checked).toBe(false);
+    expect(result.config?.ota?.publisher).toEqual({
+      url: 'https://api.figura.test/v1/ota/builds',
+      token: '${FIGURA_TOKEN}',
+    });
+    expect(result.config?.ota?.storage).toBeUndefined();
+  });
+
+  it('refuses a plain-http publisher', async () => {
+    const h = harness();
+    await expect(run(h, {}, { yes: true, otaPublisher: 'http://figura.test/x' })).rejects.toThrow(
+      /https/,
+    );
   });
 });

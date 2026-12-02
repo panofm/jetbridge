@@ -38,6 +38,13 @@ export interface ObjectStore {
   getText(key: string): Promise<string | null>;
 }
 
+/** The bucket block. Every S3 path goes through here, so a publisher config fails loudly. */
+export function bucketOf(ota: OtaConfig): NonNullable<OtaConfig['storage']> {
+  if (!ota.storage)
+    fail('this needs ota.storage, a bucket; this project publishes through ota.publisher.');
+  return ota.storage;
+}
+
 /**
  * Credentials come from the environment, named by the config. A bucket secret
  * in a file that lives in the repository is the one mistake this tool must not
@@ -47,8 +54,9 @@ export function credentials(
   boundary: Boundary,
   ota: OtaConfig,
 ): { accessKeyId: string; secretAccessKey: string } {
-  const accessKeyName = envRefName(ota.storage.accessKeyId);
-  const secretKeyName = envRefName(ota.storage.secretAccessKey);
+  const storage = bucketOf(ota);
+  const accessKeyName = envRefName(storage.accessKeyId);
+  const secretKeyName = envRefName(storage.secretAccessKey);
   const accessKeyId = boundary.env(accessKeyName)?.trim();
   const secretAccessKey = boundary.env(secretKeyName)?.trim();
   if (!accessKeyId || !secretAccessKey) {
@@ -85,7 +93,7 @@ export function createStore(
   ota: OtaConfig,
   factory: S3Factory = awsS3Factory,
 ): ObjectStore {
-  const { bucket, region, endpoint } = ota.storage;
+  const { bucket, region, endpoint } = bucketOf(ota);
   const client = factory({
     region,
     // An S3-compatible host (R2, MinIO, Backblaze) rarely serves virtual-hosted
@@ -135,7 +143,7 @@ export function createStore(
  */
 export function objectPrefix(ota: OtaConfig, token: string): string {
   const segments = [
-    ota.storage.prefix.replace(/^\/+|\/+$/g, ''),
+    bucketOf(ota).prefix.replace(/^\/+|\/+$/g, ''),
     ota.access === 'path' ? token : '',
   ];
   return segments.filter(Boolean).join('/');
@@ -146,7 +154,7 @@ export function objectKey(ota: OtaConfig, token: string, ...segments: string[]):
 }
 
 export function publicUrl(ota: OtaConfig, key: string): string {
-  return `${ota.storage.publicBaseUrl.replace(/\/+$/, '')}/${key}`;
+  return `${bucketOf(ota).publicBaseUrl.replace(/\/+$/, '')}/${key}`;
 }
 
 /**
@@ -188,6 +196,9 @@ export async function verifyReachable(
   ota: OtaConfig,
   manifestUrl: string,
 ): Promise<void> {
+  const where = ota.publisher
+    ? `Check that ${ota.publisher.url} serves the manifest URL it returned without auth.`
+    : `Check that ota.storage.publicBaseUrl points at how bucket "${bucketOf(ota).bucket}" is served.`;
   let status: number;
   try {
     const response = await boundary.http({ method: 'HEAD', url: manifestUrl, headers: {} });
@@ -195,21 +206,28 @@ export async function verifyReachable(
   } catch (error) {
     fail(
       `could not reach the uploaded manifest at ${manifestUrl} — ${(error as Error).message}.\n` +
-        `  Check that ota.storage.publicBaseUrl points at how bucket "${ota.storage.bucket}" is served.`,
+        `  ${where}`,
     );
   }
   if (status >= 200 && status < 300) return;
 
+  if (ota.publisher) {
+    fail(
+      `the manifest is not reachable: HTTP ${status} on ${manifestUrl}.\n` +
+        `  ${where} iOS reports this failure only as "Cannot connect", so it is checked here instead.`,
+    );
+  }
+  const storage = bucketOf(ota);
   const cause =
     status === 403 || status === 401
-      ? `the bucket policy on "${ota.storage.bucket}" does not allow public reads of this prefix`
+      ? `the bucket policy on "${storage.bucket}" does not allow public reads of this prefix`
       : status === 404
         ? 'the object is not at that URL, so ota.storage.publicBaseUrl or prefix does not match the bucket'
         : 'the bucket returned an unexpected status';
   fail(
     `the manifest is not reachable: HTTP ${status} on ${manifestUrl}.\n` +
       `  Likely cause: ${cause}.\n` +
-      `  Grant s3:GetObject on "${ota.storage.prefix}/*" to everyone (never s3:ListBucket), then\n` +
+      `  Grant s3:GetObject on "${storage.prefix}/*" to everyone (never s3:ListBucket), then\n` +
       '  re-run. iOS reports this failure only as "Cannot connect", so it is checked here instead.',
   );
 }

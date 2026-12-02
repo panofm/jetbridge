@@ -213,43 +213,68 @@ const otaStorageSchema = z.object({
   secretAccessKey: envRef.default('${JETBRIDGE_S3_SECRET_ACCESS_KEY}'),
 });
 
-const otaSchema = z.object({
-  storage: otaStorageSchema,
+const otaPublisherSchema = z.object({
   /**
-   * `development` is the default, and it is not a compromise: it produces an
-   * .ipa that installs over the air on every device named in the profile, and
-   * it signs with the development certificate every Apple developer already
-   * has. `ad-hoc` and `enterprise` need a DISTRIBUTION certificate, which not
-   * every team member holds — asking for one without it fails inside Apple's
-   * API with a message about "no current certificates ... compatible with".
+   * A server that keeps the builds and serves the manifest and install page,
+   * instead of a bucket this project manages. It speaks the publish protocol
+   * in docs/publisher.md.
    */
-  exportMethod: z.enum(['development', 'ad-hoc', 'enterprise']).default('development'),
-  /** Builds kept on the index page before the oldest is dropped. */
-  maxBuilds: z.number().int().positive().max(500).default(60),
-  /**
-   * Who can reach a build URL.
-   *
-   * `path` puts an unguessable segment in every key, so someone at the bucket
-   * root finds nothing to browse — the URL itself is the secret, which is the
-   * only shape that works here: iOS fetches the manifest and the .ipa with no
-   * auth header, and a presigned URL would expire inside a page meant to stay
-   * bookmarkable for weeks.
-   *
-   * `none` gives short, stable, readable URLs. Correct when the bucket is
-   * already private and fronted by something that authenticates, or when the
-   * builds simply are not sensitive. It is a real choice, not a lesser one.
-   */
-  access: z.enum(['path', 'none']).default('path'),
-  branding: z
-    .object({
-      title: z.string().min(1).optional(),
-      accent: z
-        .string()
-        .regex(/^#[0-9a-fA-F]{6}$/, 'a six-digit hex colour')
-        .optional(),
-    })
-    .prefault({}),
+  url: z
+    .string()
+    .url()
+    .refine((u) => u.startsWith('https://'), 'must be https:// — the upload carries a token'),
+  token: envRef.default('${JETBRIDGE_PUBLISH_TOKEN}'),
 });
+
+const otaSchema = z
+  .object({
+    /** Exactly one of `storage` and `publisher`. */
+    storage: otaStorageSchema.optional(),
+    publisher: otaPublisherSchema.optional(),
+    /**
+     * `development` is the default, and it is not a compromise: it produces an
+     * .ipa that installs over the air on every device named in the profile, and
+     * it signs with the development certificate every Apple developer already
+     * has. `ad-hoc` and `enterprise` need a DISTRIBUTION certificate, which not
+     * every team member holds — asking for one without it fails inside Apple's
+     * API with a message about "no current certificates ... compatible with".
+     */
+    exportMethod: z.enum(['development', 'ad-hoc', 'enterprise']).default('development'),
+    /** Builds kept on the index page before the oldest is dropped. */
+    maxBuilds: z.number().int().positive().max(500).default(60),
+    /**
+     * Who can reach a build URL.
+     *
+     * `path` puts an unguessable segment in every key, so someone at the bucket
+     * root finds nothing to browse — the URL itself is the secret, which is the
+     * only shape that works here: iOS fetches the manifest and the .ipa with no
+     * auth header, and a presigned URL would expire inside a page meant to stay
+     * bookmarkable for weeks.
+     *
+     * `none` gives short, stable, readable URLs. Correct when the bucket is
+     * already private and fronted by something that authenticates, or when the
+     * builds simply are not sensitive. It is a real choice, not a lesser one.
+     */
+    access: z.enum(['path', 'none']).default('path'),
+    branding: z
+      .object({
+        title: z.string().min(1).optional(),
+        accent: z
+          .string()
+          .regex(/^#[0-9a-fA-F]{6}$/, 'a six-digit hex colour')
+          .optional(),
+      })
+      .prefault({}),
+  })
+  .superRefine((ota, ctx) => {
+    if (Boolean(ota.storage) === Boolean(ota.publisher)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['storage'],
+        message: 'set exactly one of ota.storage (your own bucket) and ota.publisher (a server)',
+      });
+    }
+  });
 
 const gitSchema = z.object({
   /** Repos disagree: main, master, trunk. */
@@ -294,6 +319,7 @@ export const configSchema = z
 export type Config = z.infer<typeof configSchema>;
 export type ProjectConfig = Config['project'];
 export type OtaConfig = NonNullable<Config['ota']>;
+export type OtaPublisherConfig = NonNullable<OtaConfig['publisher']>;
 export type TargetConfig = z.infer<typeof targetSchema>;
 
 /**

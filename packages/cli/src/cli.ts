@@ -142,6 +142,8 @@ machine(program.command('init'))
   .option('--ota-region <region>')
   .option('--ota-endpoint <url>', 'for an S3-compatible host (R2, MinIO, Backblaze)')
   .option('--ota-public-base-url <url>', 'where uploaded builds are readable (https only)')
+  .option('--ota-publisher <url>', 'publish through this server instead of a bucket (https)')
+  .option('--ota-publisher-token <VAR>', 'variable holding the publisher token')
   .option(
     '--ota-access <mode>',
     'path (an unguessable segment in every URL) or none (short, stable URLs)',
@@ -167,6 +169,8 @@ machine(program.command('init'))
         otaEndpoint: options.otaEndpoint,
         otaPublicBaseUrl: options.otaPublicBaseUrl,
         otaAccess: options.otaAccess,
+        otaPublisher: options.otaPublisher,
+        otaPublisherToken: options.otaPublisherToken,
       },
       { prompts: clackPrompter() },
     );

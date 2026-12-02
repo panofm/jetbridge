@@ -124,6 +124,21 @@
           "maximum": 500,
           "type": "integer"
         },
+        "publisher": {
+          "properties": {
+            "token": {
+              "default": "${JETBRIDGE_PUBLISH_TOKEN}",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
+              "type": "string"
+            },
+            "url": {
+              "format": "uri",
+              "type": "string"
+            }
+          },
+          "required": ["url"],
+          "type": "object"
+        },
         "storage": {
           "properties": {
             "accessKeyId": {
@@ -162,7 +177,6 @@
           "type": "object"
         }
       },
-      "required": ["storage"],
       "type": "object"
     },
     "project": {

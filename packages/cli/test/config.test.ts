@@ -122,8 +122,8 @@ describe('rejections', () => {
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.config.ota?.storage.region).toBe('us-east-1');
-    expect(result.config.ota?.storage.prefix).toBe('builds');
+    expect(result.config.ota?.storage?.region).toBe('us-east-1');
+    expect(result.config.ota?.storage?.prefix).toBe('builds');
     expect(result.config.ota?.maxBuilds).toBe(60);
     expect(result.config.ota?.access).toBe('path');
     expect(result.config.ota?.exportMethod).toBe('development');
