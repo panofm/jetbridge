@@ -43,13 +43,14 @@ const startSchema = z.object({
 });
 
 const doneSchema = z.object({
+  id: z.string().min(1).optional(),
   installUrl: z.string().url(),
   manifestUrl: z.string().url(),
   indexUrl: z.string().url(),
   builds: z.number().int().nonnegative().optional(),
 });
 
-export type PublishOutcome = z.infer<typeof doneSchema>;
+export type PublishOutcome = Omit<z.infer<typeof doneSchema>, 'id'> & { id: string };
 
 /** A large .ipa on a slow uplink is minutes, not the default seconds. */
 const UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
@@ -127,5 +128,6 @@ export async function publishToServer(
     body: '{}',
   });
   await expectOk(completed, `POST ${plan.completeUrl}`);
-  return parsed(completed, doneSchema, plan.completeUrl);
+  const done = await parsed(completed, doneSchema, plan.completeUrl);
+  return { ...done, id: done.id ?? plan.id };
 }

@@ -537,6 +537,8 @@ export interface OtaOptions {
 }
 
 export interface OtaResult {
+  /** The publisher's own id for the build. Empty when publishing to a bucket. */
+  publishId: string;
   installUrl: string;
   indexUrl: string;
   manifestUrl: string;
@@ -710,6 +712,7 @@ export const postLinkEnv = (
   JETBRIDGE_INSTALL_URL: published.installUrl,
   JETBRIDGE_MANIFEST_URL: published.manifestUrl,
   JETBRIDGE_INDEX_URL: published.indexUrl,
+  JETBRIDGE_PUBLISH_ID: published.publishId,
   JETBRIDGE_BUNDLE_ID: published.record.bundleId,
   JETBRIDGE_VERSION: published.record.version,
   JETBRIDGE_BUILD_NUMBER: published.record.build,
@@ -817,7 +820,7 @@ export async function publish(
   boundary.report.note('');
   boundary.report.note(`install  ${installUrl}`);
   boundary.report.note(`builds   ${indexUrl}`);
-  return { installUrl, indexUrl, manifestUrl, record, builds: merged.length };
+  return { publishId: '', installUrl, indexUrl, manifestUrl, record, builds: merged.length };
 }
 
 /**
@@ -874,13 +877,14 @@ async function publishThroughServer(
     verifyReachable(boundary, ota, outcome.manifestUrl),
   );
 
-  const { installUrl, indexUrl, manifestUrl } = outcome;
+  const { id: publishId, installUrl, indexUrl, manifestUrl } = outcome;
   const builds = outcome.builds ?? 1;
-  boundary.report.emit('link', { installUrl, indexUrl, manifestUrl, builds });
+  boundary.report.emit('link', { publishId, installUrl, indexUrl, manifestUrl, builds });
   boundary.report.note('');
+  boundary.report.note(`build    ${publishId}`);
   boundary.report.note(`install  ${installUrl}`);
   boundary.report.note(`builds   ${indexUrl}`);
-  return { installUrl, indexUrl, manifestUrl, record, builds };
+  return { publishId, installUrl, indexUrl, manifestUrl, record, builds };
 }
 
 /**

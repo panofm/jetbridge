@@ -28,7 +28,7 @@ Any server can implement it. Each call to the server sends `Authorization: Beare
    ```
    `iconUpload` appears only when `icon` is true.
 2. `PUT` the `.ipa` to `ipaUpload.url`, and the icon to `iconUpload.url`. jetbridge sends only the listed headers, so the URLs carry their own authorization, for example presigned S3 URLs. The token never goes to them.
-3. `POST <completeUrl>` with `{}`. The server returns `{ "installUrl", "manifestUrl", "indexUrl", "builds"? }`.
+3. `POST <completeUrl>` with `{}`. The server returns `{ "installUrl", "manifestUrl", "indexUrl", "id"?, "builds"? }`.
 4. jetbridge sends `HEAD <manifestUrl>` without auth, and fails if the response is not 2xx. iOS reports an unreachable manifest only as "Cannot connect".
 
-The `postLink` hook then receives these URLs, the same as with a bucket.
+The complete response may also carry `id`, the server's own id for the build (Figura returns `bld_…`). Without it, jetbridge uses the `id` from step 1. The `postLink` hook receives it as `JETBRIDGE_PUBLISH_ID`, with these URLs.

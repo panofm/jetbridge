@@ -52,6 +52,7 @@ const serverStubs = (overrides: StubbedRequest[] = []): StubbedRequest[] => [
       manifestUrl: MANIFEST,
       indexUrl: 'https://figura.test/app/acme/builds',
       builds: 7,
+      id: 'bld_abc123def456',
     },
   },
   {
@@ -140,6 +141,7 @@ describe('publishing through a server', () => {
     expect(result.manifestUrl).toBe(MANIFEST);
     expect(result.indexUrl).toBe('https://figura.test/app/acme/builds');
     expect(result.builds).toBe(7);
+    expect(result.publishId).toBe('bld_abc123def456');
     expect(result.record.ipaSizeBytes).toBe(9);
   });
 
