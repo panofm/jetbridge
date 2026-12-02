@@ -139,7 +139,21 @@ The profile setting name is built from the extension's own bundle-id segment, up
 | `JETBRIDGE_GIT_COMMIT`   | the full commit SHA, or empty outside git |
 | `JETBRIDGE_GIT_DIRTY`    | `true` when tracked files had changes     |
 
-`link` runs no `postInstall`: the phone installs from the link later, out of jetbridge's sight. A hook that fails fails the command.
+`link` runs no `postInstall`: the phone installs from the link later, out of jetbridge's sight. It runs `postLink` instead, once the build is published and its manifest answers over HTTPS:
+
+| Variable                 | Value                                     |
+| ------------------------ | ----------------------------------------- |
+| `JETBRIDGE_INSTALL_URL`  | the build's install page                  |
+| `JETBRIDGE_MANIFEST_URL` | its `itms-services` manifest              |
+| `JETBRIDGE_INDEX_URL`    | the page listing every build              |
+| `JETBRIDGE_BUNDLE_ID`    | `io.acme.app.dev.wave`                    |
+| `JETBRIDGE_VERSION`      | `CFBundleShortVersionString`              |
+| `JETBRIDGE_BUILD_NUMBER` | the build's `CFBundleVersion`             |
+| `JETBRIDGE_BRANCH`       | the branch it was built from              |
+| `JETBRIDGE_GIT_COMMIT`   | the full commit SHA, or empty outside git |
+| `JETBRIDGE_GIT_DIRTY`    | `true` when tracked files had changes     |
+
+A hook that fails fails the command.
 
 ### With xcconfig files
 

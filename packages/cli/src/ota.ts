@@ -27,7 +27,7 @@ import {
 } from './build.js';
 import type { Config, OtaConfig } from './config.js';
 import { assertVariantEntitlements, withEntitlementSwap } from './entitlements.js';
-import { gitStamp, stampSetting } from './git.js';
+import { gitStamp, stampSetting, type GitStamp } from './git.js';
 import {
   escapeHtml,
   itmsServicesUrl,
@@ -635,6 +635,7 @@ export async function otaInstall(
 
   await runHook(boundary, project, 'preBuild');
 
+  const stamp = gitStamp(boundary, project.root);
   // The swap is restored the moment the archive returns. The export, the upload
   // and the preflight that follow do not need it, and a hang in any of them
   // would otherwise leave the working tree dirty.
@@ -648,7 +649,7 @@ export async function otaInstall(
     buildNumber: buildNumber(boundary),
     verbose: options.verbose,
     profileType: PROFILE_TYPES[ota.exportMethod],
-    gitSha: options.gitSha ?? stampSetting(gitStamp(boundary, project.root)),
+    gitSha: options.gitSha ?? stampSetting(stamp),
   };
   await withEntitlementSwap(
     boundary,
@@ -683,9 +684,29 @@ export async function otaInstall(
   await runHook(boundary, project, 'postBuild');
 
   const published = await publish(boundary, project, { ota, ipa, meta, s3: options.s3 });
+  await runHook(boundary, project, 'postLink', postLinkEnv(published, stamp));
   report.done(true, { builds: published.builds, bundleId });
   return published;
 }
+
+/**
+ * What a `postLink` hook reads: the build that was just published, and where.
+ * The link is live by then — `publish` has fetched the manifest back.
+ */
+export const postLinkEnv = (
+  published: OtaResult,
+  stamp: GitStamp | null,
+): Record<string, string> => ({
+  JETBRIDGE_INSTALL_URL: published.installUrl,
+  JETBRIDGE_MANIFEST_URL: published.manifestUrl,
+  JETBRIDGE_INDEX_URL: published.indexUrl,
+  JETBRIDGE_BUNDLE_ID: published.record.bundleId,
+  JETBRIDGE_VERSION: published.record.version,
+  JETBRIDGE_BUILD_NUMBER: published.record.build,
+  JETBRIDGE_BRANCH: published.record.branch,
+  JETBRIDGE_GIT_COMMIT: stamp?.sha ?? '',
+  JETBRIDGE_GIT_DIRTY: stamp?.dirty ? 'true' : 'false',
+});
 
 /**
  * Upload the .ipa, its manifest and its page; fold the build into the registry;
