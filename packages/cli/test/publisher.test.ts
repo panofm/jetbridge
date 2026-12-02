@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { parseConfig } from '../src/config.js';
+import { repositoryOf } from '../src/git.js';
 import { publish, reindex, type BuildMetadata } from '../src/ota.js';
 import { JetbridgeError, projectFrom } from '../src/project.js';
 import { testConfig } from './helpers/config.js';
@@ -74,6 +75,14 @@ const serverStubs = (overrides: StubbedRequest[] = []): StubbedRequest[] => [
 const boundaryWith = (requests: StubbedRequest[], env = { FIGURA_TOKEN: 'fig_secret' }) =>
   fakeBoundary({
     env,
+    commands: [
+      { match: ['git', 'rev-parse', 'HEAD'], stdout: `${'ab12cd3'.padEnd(40, '0')}\n` },
+      { match: ['git', 'status', '--porcelain'], stdout: '' },
+      {
+        match: ['git', 'remote', 'get-url', 'origin'],
+        stdout: 'https://x-token:s3cret@github.com/acme/app.git\n',
+      },
+    ],
     files: { [IPA]: 'ipa-bytes', '/w/assets/icon.png': 'PNG' },
     requests,
   });
@@ -116,6 +125,8 @@ describe('publishing through a server', () => {
         dirty: false,
         builtAt: '2024-07-14 23:35:00 UTC',
         ipaSizeBytes: 9,
+        commitSha: 'ab12cd3'.padEnd(40, '0'),
+        repository: 'github.com/acme/app',
       },
       icon: true,
     });
@@ -180,6 +191,19 @@ describe('publishing through a server', () => {
   it('has no bucket index to rebuild', async () => {
     const message = await failure(() => reindex(boundaryWith([]), project));
     expect(message).toContain('ota.publisher');
+  });
+});
+
+describe('the repository a build names', () => {
+  it('reads ssh and https remotes, and drops credentials', () => {
+    expect(repositoryOf('git@github.com:acme/app.git')).toBe('github.com/acme/app');
+    expect(repositoryOf('https://x-token:s3cret@github.com/acme/app.git')).toBe(
+      'github.com/acme/app',
+    );
+    expect(repositoryOf('ssh://git@gitlab.example.com/team/app')).toBe(
+      'gitlab.example.com/team/app',
+    );
+    expect(repositoryOf('/local/path')).toBe('');
   });
 });
 

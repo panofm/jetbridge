@@ -17,7 +17,7 @@ By default `jetbridge link` uploads to a bucket you own (`ota.storage`). Set `ot
 
 Any server can implement it. Each call to the server sends `Authorization: Bearer <token>`. A non-2xx response with `{ "error": "…" }` stops the run, and jetbridge prints the `error`.
 
-1. `POST <url>` with `{ "record": {…}, "icon": true }`. The record has `buildId`, `appName`, `bundleId`, `version`, `build`, `versionTag`, `variantBadge`, `branch`, `commit`, `dirty`, `builtAt` and `ipaSizeBytes`. A server must ignore fields it does not know. It returns:
+1. `POST <url>` with `{ "record": {…}, "icon": true }`. The record has `buildId`, `appName`, `bundleId`, `version`, `build`, `versionTag`, `variantBadge`, `branch`, `commit`, `dirty`, `builtAt`, `ipaSizeBytes`, `commitSha` (the full commit) and `repository` (`host/owner/name` from the configured remote, credentials dropped; empty outside git). A server can use the last two to find the pull request a build came from. A server must ignore fields it does not know. It returns:
    ```json
    {
      "id": "…",

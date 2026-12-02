@@ -119,3 +119,30 @@ export async function requireCleanDefaultBranch(
 /** The provenance stamp passed to the build, when there is one. */
 export const stampSetting = (stamp: GitStamp | null): string | undefined =>
   stamp ? `${stamp.shortSha}${stamp.dirty ? '-dirty' : ''}` : undefined;
+
+/**
+ * `host/owner/name` for a remote URL, ssh or https, or '' when it is neither.
+ * Credentials in an https remote are dropped: this value leaves the machine.
+ */
+export function repositoryOf(remoteUrl: string): string {
+  const url = remoteUrl.trim();
+  const scp = /^[\w.-]+@([\w.-]+):(.+?)(?:\.git)?\/?$/.exec(url);
+  if (scp) return `${scp[1]}/${scp[2]}`;
+  try {
+    const parsed = new URL(url);
+    if (!['https:', 'http:', 'ssh:'].includes(parsed.protocol)) return '';
+    const path = parsed.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
+    return path ? `${parsed.hostname}/${path}` : '';
+  } catch {
+    return '';
+  }
+}
+
+/** The repository a project builds from, read from its configured remote. */
+export function projectRepository(boundary: Boundary, project: Project): string {
+  const result = boundary.exec.runSync('git', ['remote', 'get-url', project.config.git.remote], {
+    cwd: project.root,
+    allowFail: true,
+  });
+  return result.ok ? repositoryOf(result.stdout) : '';
+}

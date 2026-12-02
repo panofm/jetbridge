@@ -24,6 +24,10 @@ export interface PublishedRecord {
   dirty: boolean;
   builtAt: string;
   ipaSizeBytes: number;
+  /** The full commit, so a server can find the pull request that carries it. Empty outside git. */
+  commitSha: string;
+  /** `host/owner/name`, from the configured remote. Empty when there is none. */
+  repository: string;
 }
 
 const uploadSchema = z.object({

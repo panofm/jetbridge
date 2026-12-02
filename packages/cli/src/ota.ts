@@ -27,7 +27,7 @@ import {
 } from './build.js';
 import type { Config, OtaConfig } from './config.js';
 import { assertVariantEntitlements, withEntitlementSwap } from './entitlements.js';
-import { gitStamp, stampSetting, type GitStamp } from './git.js';
+import { gitStamp, projectRepository, stampSetting, type GitStamp } from './git.js';
 import {
   escapeHtml,
   itmsServicesUrl,
@@ -848,6 +848,8 @@ async function publishThroughServer(
     dirty: meta.dirty,
     builtAt: meta.builtAt,
     ipaSizeBytes: ipaBytes,
+    commitSha: gitStamp(boundary, project.root)?.sha ?? '',
+    repository: projectRepository(boundary, project),
   };
   const record: BuildRecord = {
     ...sent,
