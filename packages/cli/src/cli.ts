@@ -7,6 +7,7 @@
  */
 import chalk from 'chalk';
 import { Command, InvalidArgumentError } from 'commander';
+import { listApps, pruneApps, removeApps } from './apps.js';
 import { nodeBoundary, nodeReporter, type Boundary } from './boundary.js';
 import { listBundles, provisionBundles, pruneBundles, removeBundles } from './bundles.js';
 import { loadEnv } from './env.js';
@@ -338,6 +339,53 @@ machine(bundles.command('prune'))
   .action(async (options: { yes?: boolean }) => {
     const { boundary, project } = open();
     await pruneBundles(boundary, project, { yes: Boolean(options.yes) });
+  });
+
+/** Variant apps installed on paired devices — the phone side of `bundles`. */
+const apps = machine(
+  program.command('apps').description('variant apps installed on your paired devices'),
+);
+const DEVICE_FLAG = '-d, --device <id>';
+const DEVICE_HELP =
+  'only this device (identifier, name, UDID or serial); default every reachable one';
+const YES_FLAG = '-y, --yes';
+const UNINSTALL_HELP = 'actually uninstall (without this, the plan is printed and nothing changes)';
+
+machine(apps.command('ls', { isDefault: true }))
+  .alias('list')
+  .description('which variants are installed, per device')
+  .option(DEVICE_FLAG, DEVICE_HELP)
+  .action(async (options: { device?: string }) => {
+    const { boundary, project } = open();
+    await listApps(boundary, project, { device: options.device, json: boundary.report.json });
+  });
+
+machine(apps.command('rm <slug...>'))
+  .description('uninstall these variants by name')
+  .option(DEVICE_FLAG, DEVICE_HELP)
+  .option(YES_FLAG, UNINSTALL_HELP)
+  .action(async (slugs: string[], options: { device?: string; yes?: boolean }) => {
+    for (const slug of slugs) assertSingleSegmentLoose(slug);
+    const { boundary, project } = open();
+    await removeApps(boundary, project, {
+      suffixes: slugs.map((value) => sanitizeSuffix(value, project.config)),
+      device: options.device,
+      yes: Boolean(options.yes),
+    });
+  });
+
+machine(apps.command('prune'))
+  .description('uninstall variants whose git branch is gone, or every variant with --all')
+  .option(DEVICE_FLAG, DEVICE_HELP)
+  .option('--all', 'every variant, branch or not; the plain build is always kept')
+  .option(YES_FLAG, UNINSTALL_HELP)
+  .action(async (options: { device?: string; all?: boolean; yes?: boolean }) => {
+    const { boundary, project } = open();
+    await pruneApps(boundary, project, {
+      device: options.device,
+      all: Boolean(options.all),
+      yes: Boolean(options.yes),
+    });
   });
 
 /**
