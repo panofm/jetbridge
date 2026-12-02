@@ -620,7 +620,7 @@ describe('over-the-air delivery', () => {
         prefix: 'builds',
       },
     ]);
-    expect(result.config?.ota?.storage.bucket).toBe('acme-builds');
+    expect(result.config?.ota?.storage?.bucket).toBe('acme-builds');
     expect(h.logs.join('\n')).toContain('uploaded, fetched back and deleted');
   });
 
@@ -630,7 +630,7 @@ describe('over-the-air delivery', () => {
     const { result } = await run(h, { ...otaAnswers, 'ota.continue': true }, {}, check);
     expect(h.logs.join('\n')).toContain('could not be verified: 403 from the public URL');
     expect(result.status).toBe('written');
-    expect(result.config?.ota?.storage.publicBaseUrl).toBe('https://builds.example.com');
+    expect(result.config?.ota?.storage?.publicBaseUrl).toBe('https://builds.example.com');
   });
 
   it('writes nothing when a failed round trip is not accepted', async () => {

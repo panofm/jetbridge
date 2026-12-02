@@ -1,0 +1,9 @@
+---
+'jetbridge': minor
+---
+
+`ota.publisher`: `link` can hand a build to a server instead of your own bucket.
+
+- Set `ota.publisher` (`url`, and a `token` variable name) in place of `ota.storage`. The server keeps the builds and serves the manifest and the install page. The upload goes straight to the URLs the server returns.
+- jetbridge still checks that the phone can fetch the manifest, and `postLink` receives the server's URLs.
+- The protocol is in `docs/publisher.md`. Configs that use `ota.storage` behave as before.

@@ -1,0 +1,34 @@
+# Publishing through a server
+
+By default `jetbridge link` uploads to a bucket you own (`ota.storage`). Set `ota.publisher` instead, and a server keeps the builds and serves the manifest and the install page. jetbridge still archives, exports and uploads, and it still checks that the phone can fetch the manifest.
+
+```jsonc
+"ota": {
+  "publisher": {
+    "url": "https://api.figura.so/v1/ota/builds",
+    "token": "${FIGURA_TOKEN}"
+  }
+}
+```
+
+`token` is the name of an environment variable, never its value. The default is `${JETBRIDGE_PUBLISH_TOKEN}`. Set exactly one of `ota.storage` and `ota.publisher`. `jetbridge reindex` works only with `ota.storage`.
+
+## The protocol
+
+Any server can implement it. Each call to the server sends `Authorization: Bearer <token>`. A non-2xx response with `{ "error": "…" }` stops the run, and jetbridge prints the `error`.
+
+1. `POST <url>` with `{ "record": {…}, "icon": true }`. The record has `buildId`, `appName`, `bundleId`, `version`, `build`, `versionTag`, `variantBadge`, `branch`, `commit`, `dirty`, `builtAt` and `ipaSizeBytes`. A server must ignore fields it does not know. It returns:
+   ```json
+   {
+     "id": "…",
+     "ipaUpload": { "url": "https://…", "headers": { "Content-Type": "application/octet-stream" } },
+     "iconUpload": { "url": "https://…", "headers": { "Content-Type": "image/png" } },
+     "completeUrl": "https://…/complete"
+   }
+   ```
+   `iconUpload` appears only when `icon` is true.
+2. `PUT` the `.ipa` to `ipaUpload.url`, and the icon to `iconUpload.url`. jetbridge sends only the listed headers, so the URLs carry their own authorization, for example presigned S3 URLs. The token never goes to them.
+3. `POST <completeUrl>` with `{}`. The server returns `{ "installUrl", "manifestUrl", "indexUrl", "builds"? }`.
+4. jetbridge sends `HEAD <manifestUrl>` without auth, and fails if the response is not 2xx. iOS reports an unreachable manifest only as "Cannot connect".
+
+The `postLink` hook then receives these URLs, the same as with a bucket.

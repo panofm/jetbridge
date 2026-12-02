@@ -515,8 +515,8 @@ describe('provisionVariant', () => {
       .filter((request) => request.url.includes('/v1/bundleIdCapabilities'))
       .map(
         (request) =>
-          (JSON.parse(request.body!) as { data: { attributes: { capabilityType: string } } }).data
-            .attributes.capabilityType,
+          (JSON.parse(String(request.body)) as { data: { attributes: { capabilityType: string } } })
+            .data.attributes.capabilityType,
       );
     // The extension declares no entitlements file, so it asks for nothing —
     // and `team-identifier` is not a capability, so it is skipped.

@@ -63,7 +63,7 @@ export interface HttpRequest {
   method: string;
   url: string;
   headers: Record<string, string>;
-  body?: string;
+  body?: string | Uint8Array;
   /** Overrides the default. A request that never answers is a hang, so there is always one. */
   timeoutMs?: number;
 }

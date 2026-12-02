@@ -39,6 +39,7 @@ import { fail, type Project } from './project.js';
 import { certificateTypeFor, provisionVariant, targetBundleId } from './provision.js';
 import { signSettings, variantSettings, type SigningProfiles } from './signing.js';
 import {
+  bucketOf,
   createStore,
   credentials,
   objectKey,
@@ -48,6 +49,7 @@ import {
   type ObjectStore,
   type S3Factory,
 } from './storage.js';
+import { publisherToken, publishToServer, type PublishedRecord } from './publisher.js';
 import { bundleIdFor } from './variant.js';
 import { derivedDataPath, scratchPath } from './wired.js';
 import { assertConfiguration } from './xcodeproject.js';
@@ -548,7 +550,7 @@ function requireOta(project: Project): OtaConfig {
   if (!ota) {
     fail(
       'this project has no "ota" block in its config, so there is nowhere to publish to.\n' +
-        '  Add ota.storage (bucket, region, publicBaseUrl) and re-run.',
+        '  Add ota.storage (bucket, region, publicBaseUrl) or ota.publisher (url, token) and re-run.',
     );
   }
   return ota;
@@ -567,7 +569,8 @@ export async function otaInstall(
   // Before the slow steps: an unset bucket credential must not cost an archive
   // and an export to discover, and a variant entitlements path that points
   // nowhere must not cost a registered bundle id.
-  credentials(boundary, ota);
+  if (ota.publisher) publisherToken(boundary, ota.publisher);
+  else credentials(boundary, ota);
   if (options.suffix) assertVariantEntitlements(boundary, project);
 
   const report = boundary.report;
@@ -585,16 +588,23 @@ export async function otaInstall(
     },
     title: [options.displayName, bundleId, configuration],
     rows: [
-      {
-        label: 'bucket',
-        text: `${ota.storage.bucket} (${ota.storage.region}) → ${ota.storage.publicBaseUrl}`,
-        event: 'bucket',
-        data: {
-          bucket: ota.storage.bucket,
-          region: ota.storage.region,
-          publicBaseUrl: ota.storage.publicBaseUrl,
-        },
-      },
+      ota.storage
+        ? {
+            label: 'bucket',
+            text: `${ota.storage.bucket} (${ota.storage.region}) → ${ota.storage.publicBaseUrl}`,
+            event: 'bucket',
+            data: {
+              bucket: ota.storage.bucket,
+              region: ota.storage.region,
+              publicBaseUrl: ota.storage.publicBaseUrl,
+            },
+          }
+        : {
+            label: 'publisher',
+            text: ota.publisher!.url,
+            event: 'publisher',
+            data: { url: ota.publisher!.url },
+          },
       {
         label: 'signing',
         text: options.suffix
@@ -719,6 +729,7 @@ export async function publish(
 ): Promise<OtaResult> {
   const { config } = project;
   const { ota, meta } = options;
+  if (ota.publisher) return publishThroughServer(boundary, project, options);
   const token = projectToken(boundary, config.project.baseBundleId);
   const store = createStore(boundary, ota, options.s3);
 
@@ -747,9 +758,10 @@ export async function publish(
     uploadedAt: new Date(boundary.now() * 1000).toISOString(),
   };
 
+  const { bucket } = bucketOf(ota);
   const merged = await boundary.report.run('upload', 'uploaded', async (step) => {
-    step.detail(`${ipaSizeLabel} → ${ota.storage.bucket}/${buildKey(IPA_NAME)}`);
-    step.data({ bytes: ipaBytes, key: buildKey(IPA_NAME), bucket: ota.storage.bucket });
+    step.detail(`${ipaSizeLabel} → ${bucket}/${buildKey(IPA_NAME)}`);
+    step.data({ bytes: ipaBytes, key: buildKey(IPA_NAME), bucket });
 
     // One icon at the prefix root, referenced by every manifest, so the tile
     // that appears while installing is the app's icon and not a grey
@@ -809,6 +821,67 @@ export async function publish(
 }
 
 /**
+ * The same build, handed to a server that keeps the list and serves the
+ * manifest itself. Only the reachability check stays here: a link that 403s
+ * reads on the phone as "Cannot connect", whoever serves it.
+ */
+async function publishThroughServer(
+  boundary: Boundary,
+  project: Project,
+  options: { ota: OtaConfig; ipa: string; meta: BuildMetadata },
+): Promise<OtaResult> {
+  const { config } = project;
+  const { ota, meta } = options;
+  const publisher = ota.publisher!;
+  const ipaBytes = boundary.fs.size(options.ipa);
+  const ipaSizeLabel = megabytes(ipaBytes);
+  const sent: PublishedRecord = {
+    buildId: buildIdFor(meta),
+    appName: meta.appName,
+    bundleId: meta.bundleId,
+    version: meta.version,
+    build: meta.build,
+    versionTag: meta.versionTag,
+    variantBadge: meta.variantBadge,
+    branch: meta.branch,
+    commit: meta.commit,
+    dirty: meta.dirty,
+    builtAt: meta.builtAt,
+    ipaSizeBytes: ipaBytes,
+  };
+  const record: BuildRecord = {
+    ...sent,
+    ipaSizeLabel,
+    uploadedAt: new Date(boundary.now() * 1000).toISOString(),
+  };
+  const iconPath = config.project.appIcon ? project.path(config.project.appIcon) : '';
+
+  const outcome = await boundary.report.run('upload', 'uploaded', async (step) => {
+    step.detail(`${ipaSizeLabel} → ${publisher.url}`);
+    step.data({ bytes: ipaBytes, publisher: publisher.url });
+    return publishToServer(boundary, publisher, {
+      record: sent,
+      ipa: boundary.fs.readBytes(options.ipa),
+      ...(iconPath && boundary.fs.exists(iconPath)
+        ? { icon: boundary.fs.readBytes(iconPath) }
+        : {}),
+    });
+  });
+
+  await boundary.report.run('verify', 'verified', () =>
+    verifyReachable(boundary, ota, outcome.manifestUrl),
+  );
+
+  const { installUrl, indexUrl, manifestUrl } = outcome;
+  const builds = outcome.builds ?? 1;
+  boundary.report.emit('link', { installUrl, indexUrl, manifestUrl, builds });
+  boundary.report.note('');
+  boundary.report.note(`install  ${installUrl}`);
+  boundary.report.note(`builds   ${indexUrl}`);
+  return { installUrl, indexUrl, manifestUrl, record, builds };
+}
+
+/**
  * Rebuild the index page from the bucket alone — no build, no archive. For when
  * the page was clobbered, the registry was hand-edited, or the branding
  * changed and every page should say the new thing.
@@ -819,6 +892,9 @@ export async function reindex(
   options: { s3?: S3Factory } = {},
 ): Promise<{ indexUrl: string; builds: number }> {
   const ota = requireOta(project);
+  if (ota.publisher) {
+    fail("reindex rebuilds a bucket's index page. With ota.publisher, the server keeps the list.");
+  }
   const token = projectToken(boundary, project.config.project.baseBundleId);
   const store = createStore(boundary, ota, options.s3);
 
