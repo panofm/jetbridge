@@ -6,9 +6,9 @@
  * the local development certificate and every enabled device, and install it
  * where Xcode looks for it.
  *
- * Idempotent by design. An existing bundle id is success; an existing profile
- * of the same name is deleted and recreated, because its device list and
- * certificate go stale the moment a new phone is registered.
+ * Idempotent by design. An existing bundle id is success. An existing profile
+ * of the same name is reused while it is active and still covers the bundle
+ * id, the certificate and every enabled device; otherwise it is recreated.
  */
 import { join } from 'node:path';
 import {
@@ -190,27 +190,80 @@ export function profileUuid(contents: Uint8Array): string {
   return uuid;
 }
 
+/** A profile expiring sooner than this is recreated rather than reused. */
+const PROFILE_EXPIRY_MARGIN_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface ProfileOptions {
+  name: string;
+  bundleRowId: string;
+  certificateId: string;
+  deviceIds: string[];
+  profileType: string;
+}
+
+async function linkedIds(client: AscClient, path: string): Promise<string[] | null> {
+  const result = await client.request<AscDocument>('GET', path);
+  // A further page means the set is larger than one read: treat it as unknown.
+  if (result.status !== 200 || result.body.links?.next) return null;
+  return asArray(result.body.data).map((row) => row.id);
+}
+
+/** Whether an existing profile already signs what this run would create it for. */
+export async function profileStillValid(
+  client: AscClient,
+  row: AscResource,
+  options: ProfileOptions,
+  now: Date,
+): Promise<boolean> {
+  const { profileState, profileType, expirationDate, profileContent } = row.attributes;
+  if (profileState !== 'ACTIVE' || profileType !== options.profileType) return false;
+  if (typeof profileContent !== 'string') return false;
+  const expires = Date.parse(String(expirationDate));
+  if (!(expires - now.getTime() > PROFILE_EXPIRY_MARGIN_MS)) return false;
+
+  const base = `/v1/profiles/${row.id}/relationships`;
+  const bundle = await linkedIds(client, `${base}/bundleId`);
+  if (!bundle?.includes(options.bundleRowId)) return false;
+  const certificates = await linkedIds(client, `${base}/certificates?limit=200`);
+  if (!certificates?.includes(options.certificateId)) return false;
+  const devices = await linkedIds(client, `${base}/devices?limit=200`);
+  return devices !== null && options.deviceIds.every((id) => devices.includes(id));
+}
+
+function installProfile(
+  boundary: Boundary,
+  encoded: string,
+): { uuid: string; installedAt: string } {
+  const contents = Buffer.from(encoded, 'base64');
+  const uuid = profileUuid(contents);
+  const installedAt = join(profileDirectory(boundary), `${uuid}.mobileprovision`);
+  boundary.fs.write(installedAt, new Uint8Array(contents));
+  return { uuid, installedAt };
+}
+
 export async function ensureProfile(
   boundary: Boundary,
   client: AscClient,
-  options: {
-    name: string;
-    bundleRowId: string;
-    certificateId: string;
-    deviceIds: string[];
-    profileType: string;
-  },
+  options: ProfileOptions,
+  now = new Date(),
 ): Promise<{ uuid: string; installedAt: string }> {
   const existing = await client.request<AscDocument>(
     'GET',
     `/v1/profiles?filter[name]=${encodeURIComponent(options.name)}&limit=5`,
   );
-  if (existing.status === 200) {
-    for (const row of asArray(existing.body.data)) {
-      if (row.attributes.name === options.name) {
-        await client.request('DELETE', `/v1/profiles/${row.id}`);
-      }
+  // Apple's name filter matches by prefix, like the bundle id filter.
+  const named =
+    existing.status === 200
+      ? asArray(existing.body.data).filter((row) => row.attributes.name === options.name)
+      : [];
+  for (const row of named) {
+    if (await profileStillValid(client, row, options, now)) {
+      boundary.log.step(`reusing profile ${options.name}`);
+      return installProfile(boundary, row.attributes.profileContent as string);
     }
+  }
+  for (const row of named) {
+    await client.request('DELETE', `/v1/profiles/${row.id}`);
   }
 
   const created = await client.request<AscDocument>('POST', '/v1/profiles', {
@@ -233,11 +286,7 @@ export async function ensureProfile(
   const row = asArray(created.body.data)[0] as AscResource | undefined;
   const encoded = row?.attributes.profileContent;
   if (typeof encoded !== 'string') fail(`the profile "${options.name}" came back empty`);
-  const contents = Buffer.from(encoded, 'base64');
-  const uuid = profileUuid(contents);
-  const installedAt = join(profileDirectory(boundary), `${uuid}.mobileprovision`);
-  boundary.fs.write(installedAt, new Uint8Array(contents));
-  return { uuid, installedAt };
+  return installProfile(boundary, encoded);
 }
 
 /** `<base>.<slug>` for the app; the app's id plus one segment for an extension. */
