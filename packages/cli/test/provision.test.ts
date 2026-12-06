@@ -13,6 +13,7 @@ import {
   ensureBundleId,
   ensureCapabilities,
   enabledDeviceIds,
+  ensureProfile,
   localCertificateId,
   profileDirectory,
   profileNameFor,
@@ -399,6 +400,122 @@ describe('profileUuid', () => {
   it('fails clearly when the plist carries no UUID', () => {
     const bytes = new TextEncoder().encode('<?xml?><plist><dict></dict></plist>');
     expect(() => profileUuid(bytes)).toThrow(/carries no UUID/);
+  });
+});
+
+describe('ensureProfile', () => {
+  const now = new Date('2026-12-06T00:00:00Z');
+  const options = {
+    name: 'Acme wave app',
+    bundleRowId: 'APP_ROW',
+    certificateId: 'CERT1',
+    deviceIds: ['D1', 'D2'],
+    profileType: 'IOS_APP_DEVELOPMENT',
+  };
+  const existingProfile = (attributes: Record<string, unknown> = {}) => ({
+    match: '/v1/profiles?filter',
+    status: 200,
+    body: {
+      data: [
+        {
+          id: 'OLD',
+          type: 'profiles',
+          attributes: {
+            name: 'Acme wave app',
+            profileState: 'ACTIVE',
+            profileType: 'IOS_APP_DEVELOPMENT',
+            expirationDate: '2027-12-01T00:00:00.000+00:00',
+            profileContent: profilePayload('UUID-OLD'),
+            ...attributes,
+          },
+        },
+      ],
+    },
+  });
+  const linkage = (devices: string[], extra: { certificate?: string; next?: boolean } = {}) => [
+    {
+      match: '/OLD/relationships/bundleId',
+      status: 200,
+      body: { data: { id: 'APP_ROW', type: 'bundleIds' } },
+    },
+    {
+      match: '/OLD/relationships/certificates',
+      status: 200,
+      body: { data: [{ id: extra.certificate ?? 'CERT1', type: 'certificates' }] },
+    },
+    {
+      match: '/OLD/relationships/devices',
+      status: 200,
+      body: {
+        data: devices.map((id) => ({ id, type: 'devices' })),
+        ...(extra.next ? { links: { next: 'https://api.appstoreconnect.apple.com/next' } } : {}),
+      },
+    },
+  ];
+  const recreated = {
+    match: '/v1/profiles',
+    status: 201,
+    body: {
+      data: {
+        id: 'NEW',
+        type: 'profiles',
+        attributes: { profileContent: profilePayload('UUID-NEW') },
+      },
+    },
+  };
+  const mutations = (calls: RecordedCall[]) =>
+    calls.filter((call) => call.method !== 'GET').map((call) => `${call.method} ${call.path}`);
+
+  it('reuses a profile that still covers the bundle id, certificate and devices', async () => {
+    const boundary = fakeBoundary({ homedir: '/home/dev' });
+    const { client, calls } = recordingClient([existingProfile(), ...linkage(['D1', 'D2', 'D9'])]);
+    const result = await ensureProfile(boundary, client, options, now);
+    expect(mutations(calls)).toEqual([]);
+    expect(result.uuid).toBe('UUID-OLD');
+    expect(boundary.files.has(result.installedAt)).toBe(true);
+  });
+
+  it.each([
+    ['a device was registered since', existingProfile(), linkage(['D1'])],
+    ['the certificate changed', existingProfile(), linkage(['D1', 'D2'], { certificate: 'CERT0' })],
+    [
+      'the device list runs past one page',
+      existingProfile(),
+      linkage(['D1', 'D2'], { next: true }),
+    ],
+    ['it is no longer active', existingProfile({ profileState: 'INVALID' }), linkage(['D1', 'D2'])],
+    [
+      'it expires within a week',
+      existingProfile({ expirationDate: '2026-12-10T00:00:00Z' }),
+      linkage(['D1', 'D2']),
+    ],
+    [
+      'it is another profile type',
+      existingProfile({ profileType: 'IOS_APP_ADHOC' }),
+      linkage(['D1', 'D2']),
+    ],
+  ])('recreates the profile when %s', async (_, listed, links) => {
+    const boundary = fakeBoundary({ homedir: '/home/dev' });
+    const { client, calls } = recordingClient([
+      listed,
+      ...links,
+      { match: '/v1/profiles/OLD', status: 204 },
+      recreated,
+    ]);
+    const result = await ensureProfile(boundary, client, options, now);
+    expect(mutations(calls)).toEqual(['DELETE /v1/profiles/OLD', 'POST /v1/profiles']);
+    expect(result.uuid).toBe('UUID-NEW');
+  });
+
+  it('ignores a prefix match on the name', async () => {
+    const boundary = fakeBoundary({ homedir: '/home/dev' });
+    const { client, calls } = recordingClient([
+      existingProfile({ name: 'Acme wave app2' }),
+      ...linkage(['D1', 'D2']),
+      recreated,
+    ]);
+    await ensureProfile(boundary, client, options, now);
+    expect(mutations(calls)).toEqual(['POST /v1/profiles']);
   });
 });
 
