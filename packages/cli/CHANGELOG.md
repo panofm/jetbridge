@@ -1,5 +1,13 @@
 # jetbridge
 
+## 0.1.0-rc.6
+
+### Patch Changes
+
+- [#14](https://github.com/panofm/jetbridge/pull/14) [`314def2`](https://github.com/panofm/jetbridge/commit/314def2e844b3a72567b30e6ab31934cce5b4faa) Thanks [@adamazad](https://github.com/adamazad)! - `link` reuses a variant's provisioning profile instead of recreating it on every build.
+
+  A profile is kept while it is active, not within a week of expiry, and still covers the bundle id, the local certificate and every enabled device. Otherwise it is deleted and recreated as before, so a newly registered phone is still picked up.
+
 ## 0.1.0-rc.5
 
 ### Patch Changes
