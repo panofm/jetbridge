@@ -6,6 +6,7 @@
   },
   "changesets": [
     "app-by-product-name",
+    "certificate-by-thumbprint",
     "cold-pandas-argue",
     "missing-command-fails",
     "ota-publisher",
