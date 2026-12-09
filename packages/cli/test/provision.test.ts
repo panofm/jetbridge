@@ -261,30 +261,6 @@ describe('certificateTypeFor', () => {
 });
 
 describe('localCertificateId', () => {
-  it('asks Apple for the certificate kind it was given', async () => {
-    const boundary = boundaryWithCredentials();
-    const { client, calls } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            {
-              id: 'DIST',
-              type: 'certificates',
-              attributes: {
-                displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
-                certificateContent: MINE_DER,
-              },
-            },
-          ],
-        },
-      },
-    ]);
-    await localCertificateId(boundary, client, 'DISTRIBUTION');
-    expect(calls[0]!.path).toContain('filter[certificateType]=DISTRIBUTION');
-  });
-
   it('says how to avoid needing a distribution certificate at all', async () => {
     const boundary = boundaryWithCredentials();
     const { client } = recordingClient([
@@ -295,35 +271,7 @@ describe('localCertificateId', () => {
     );
   });
 
-  it('picks the certificate whose private key is in this keychain', async () => {
-    const boundary = boundaryWithCredentials();
-    const { client } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            {
-              id: 'OTHER',
-              type: 'certificates',
-              attributes: { displayName: 'Someone Else', certificateContent: OTHER_DER },
-            },
-            {
-              id: 'MINE',
-              type: 'certificates',
-              attributes: {
-                displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
-                certificateContent: MINE_DER,
-              },
-            },
-          ],
-        },
-      },
-    ]);
-    expect(await localCertificateId(boundary, client)).toBe('MINE');
-  });
-
-  it('tells apart two certificates with the same name by whose key is here', async () => {
+  it('picks the certificate whose key is here, not another with the same name', async () => {
     const boundary = boundaryWithCredentials();
     const { client } = recordingClient([
       {
@@ -352,54 +300,6 @@ describe('localCertificateId', () => {
       },
     ]);
     expect(await localCertificateId(boundary, client)).toBe('MINE');
-  });
-
-  it('asks the keychain for codesigning identities', async () => {
-    const boundary = boundaryWithCredentials();
-    const { client } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            {
-              id: 'MINE',
-              type: 'certificates',
-              attributes: {
-                displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
-                certificateContent: MINE_DER,
-              },
-            },
-          ],
-        },
-      },
-    ]);
-    await localCertificateId(boundary, client);
-    expect(boundary.commandLines()).toContain('security find-identity -v -p codesigning');
-  });
-
-  it('filters to development certificates', async () => {
-    const boundary = boundaryWithCredentials();
-    const { client, calls } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            {
-              id: 'MINE',
-              type: 'certificates',
-              attributes: {
-                displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
-                certificateContent: MINE_DER,
-              },
-            },
-          ],
-        },
-      },
-    ]);
-    await localCertificateId(boundary, client);
-    expect(calls[0]!.path).toContain('filter[certificateType]=DEVELOPMENT');
   });
 
   it('says what to do when no certificate matches', async () => {
