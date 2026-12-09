@@ -17,7 +17,7 @@
     },
     "packages/cli": {
       "name": "jetbridge",
-      "version": "0.1.0-rc.6",
+      "version": "0.1.0-rc.0",
       "bin": {
         "jetbridge": "./dist/cli.js",
       },
