@@ -3,11 +3,10 @@
  * MISSES is worth a test: a hit on a stale profile produces a build that signs
  * fine and then refuses to install, which is the expensive failure.
  */
-import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { ResolvedTarget } from '../src/bundle-ids.js';
 import { projectFrom } from '../src/project.js';
-import { localSigningThumbprints } from '../src/provision.js';
+import { localSigningThumbprints, thumbprint } from '../src/provision.js';
 import { PBXPROJ, PBXPROJ_PATH } from './helpers/pbxproj.js';
 import {
   cachedSigning,
@@ -25,8 +24,6 @@ const HOUR_MS = 60 * 60 * 1000;
 
 /** DER bytes never get parsed — only hashed — so any stable blob will do. */
 const derBase64 = (seed: string): string => Buffer.from(`der-${seed}`).toString('base64');
-const sha1Of = (base64: string): string =>
-  createHash('sha1').update(Buffer.from(base64, 'base64')).digest('hex').toUpperCase();
 
 interface PlistSpec {
   name?: string;
@@ -127,14 +124,14 @@ describe('parseProfilePlist', () => {
     expect(parsed!.name).toBe('Acme wave app');
     expect(parsed!.expiresMs).toBe(Date.parse('2030-01-02T03:04:05Z'));
     expect([...parsed!.devices]).toEqual(['UDID-A', 'UDID-B']);
-    expect([...parsed!.certificateSha1]).toEqual(certificates.map(sha1Of));
+    expect([...parsed!.certificateSha1]).toEqual(certificates.map(thumbprint));
   });
 
   it('hashes the DER bytes, not the base64 text, and uppercases the digest', () => {
     const parsed = parseProfilePlist(
       plist({ name: 'P', expires: '2030-01-01T00:00:00Z', certificates: [derBase64('one')] }),
     );
-    const expected = sha1Of(derBase64('one'));
+    const expected = thumbprint(derBase64('one'));
     expect([...parsed!.certificateSha1]).toEqual([expected]);
     expect(expected).toMatch(/^[0-9A-F]{40}$/);
   });
@@ -233,7 +230,10 @@ describe('cachedSigning', () => {
         ),
       },
       commands: [
-        { match: ['security', 'find-identity'], stdout: `1) ${sha1Of(CERT)} "Apple Development"` },
+        {
+          match: ['security', 'find-identity'],
+          stdout: `1) ${thumbprint(CERT)} "Apple Development"`,
+        },
         ...Object.entries(profiles).map(([file, xml]) => ({
           match: ['security', 'cms', `${PROFILE_DIR}/${file}`],
           stdout: xml,
@@ -350,7 +350,7 @@ describe('cachedSigning', () => {
         commands: [
           {
             match: ['security', 'find-identity'],
-            stdout: `1) ${sha1Of(CERT)} "Apple Development"`,
+            stdout: `1) ${thumbprint(CERT)} "Apple Development"`,
           },
           { match: ['security', 'cms', `${PROFILE_DIR}/aaa-broken.mobileprovision`], code: 1 },
           { match: ['security', 'cms', `${PROFILE_DIR}/app.mobileprovision`], stdout: goodPlist() },

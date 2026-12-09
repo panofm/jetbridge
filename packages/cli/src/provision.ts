@@ -18,6 +18,7 @@ import {
   describeAscError,
   type AscClient,
   type AscDocument,
+  type AscResponse,
   type AscResource,
 } from './asc.js';
 import type { Boundary } from './boundary.js';
@@ -48,7 +49,17 @@ export interface ProvisionOptions {
   profileType?: string;
 }
 
-const errorText = (status: number, body: unknown): string => `${status} ${describeAscError(body)}`;
+/** The response's rows, or a failure naming what could not be done. */
+function rowsOr(
+  result: AscResponse<AscDocument>,
+  what: string,
+  ...expected: number[]
+): AscResource[] {
+  if (!expected.includes(result.status)) {
+    fail(`could not ${what}: ${result.status} ${describeAscError(result.body)}`);
+  }
+  return asArray(result.body.data);
+}
 
 /** Register the bundle id if it is not there already, and return its row id. */
 export async function ensureBundleId(
@@ -75,12 +86,7 @@ export async function ensureBundleId(
       attributes: { identifier, name, platform: 'IOS' },
     },
   });
-  if (created.status !== 201) {
-    fail(
-      `could not register the bundle id ${identifier}: ${errorText(created.status, created.body)}`,
-    );
-  }
-  const row = asArray(created.body.data)[0];
+  const row = rowsOr(created, `register the bundle id ${identifier}`, 201)[0];
   if (!row) fail(`App Store Connect registered ${identifier} but returned no id`);
   return row.id;
 }
@@ -99,9 +105,7 @@ export async function ensureCapabilities(
       },
     });
     // 409 means it is already enabled, or implied by another capability.
-    if (![200, 201, 409].includes(result.status)) {
-      fail(`could not enable ${capability}: ${errorText(result.status, result.body)}`);
-    }
+    rowsOr(result, `enable ${capability}`, 200, 201, 409);
   }
 }
 
@@ -130,9 +134,9 @@ export function localSigningThumbprints(boundary: Boundary): Set<string> {
   return thumbprints;
 }
 
-/** The SHA-1 thumbprint `security find-identity` prints for a certificate. */
-export const thumbprint = (der: Buffer): string =>
-  createHash('sha1').update(der).digest('hex').toUpperCase();
+/** The SHA-1 thumbprint `security find-identity` prints for a base64 DER certificate. */
+export const thumbprint = (base64: string): string =>
+  createHash('sha1').update(Buffer.from(base64, 'base64')).digest('hex').toUpperCase();
 
 /**
  * The certificate whose private key is actually in this keychain.
@@ -149,17 +153,10 @@ export async function localCertificateId(
     'GET',
     `/v1/certificates?filter[certificateType]=${certificateType}&limit=50`,
   );
-  if (certificates.status !== 200) {
-    fail(
-      `could not list signing certificates: ${errorText(certificates.status, certificates.body)}`,
-    );
-  }
   // By thumbprint, not name: two certificates can share a display name while only one key is here.
-  const match = asArray(certificates.body.data).find((certificate) => {
+  const match = rowsOr(certificates, 'list signing certificates', 200).find((certificate) => {
     const content = certificate.attributes.certificateContent;
-    return (
-      typeof content === 'string' && identities.has(thumbprint(Buffer.from(content, 'base64')))
-    );
+    return typeof content === 'string' && identities.has(thumbprint(content));
   });
   if (!match) {
     const distribution = certificateType === 'DISTRIBUTION';
@@ -183,10 +180,7 @@ export async function enabledDeviceIds(client: AscClient): Promise<string[]> {
     'GET',
     '/v1/devices?filter[platform]=IOS&filter[status]=ENABLED&limit=200',
   );
-  if (devices.status !== 200) {
-    fail(`could not list registered devices: ${errorText(devices.status, devices.body)}`);
-  }
-  return asArray(devices.body.data).map((device) => device.id);
+  return rowsOr(devices, 'list registered devices', 200).map((device) => device.id);
 }
 
 /**
@@ -293,13 +287,7 @@ export async function ensureProfile(
       },
     },
   });
-  if (created.status !== 201) {
-    fail(
-      `could not create the profile "${options.name}": ${errorText(created.status, created.body)}`,
-    );
-  }
-
-  const row = asArray(created.body.data)[0] as AscResource | undefined;
+  const row = rowsOr(created, `create the profile "${options.name}"`, 201)[0];
   const encoded = row?.attributes.profileContent;
   if (typeof encoded !== 'string') fail(`the profile "${options.name}" came back empty`);
   return installProfile(boundary, encoded);

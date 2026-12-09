@@ -73,8 +73,7 @@ export function parseProfilePlist(xml: string): ParsedProfile | null {
     xml,
   )?.[1];
   for (const match of (certificateBlock ?? '').matchAll(/<data>([\s\S]*?)<\/data>/g)) {
-    const der = Buffer.from(match[1]!.replace(/\s+/g, ''), 'base64');
-    certificateSha1.add(thumbprint(der));
+    certificateSha1.add(thumbprint(match[1]!));
   }
   return { name, expiresMs: Date.parse(expires), devices, certificateSha1 };
 }

@@ -89,6 +89,20 @@ const extension: ResolvedTarget = { name: 'Upload Widget', bundleIdSuffix: 'uplo
 /** Certificate bodies are only hashed, never parsed. */
 const MINE_DER = Buffer.from('der-mine').toString('base64');
 const OTHER_DER = Buffer.from('der-other').toString('base64');
+const IDENTITY = 'Apple Development: Dev Eloper (SKAV8355Y7)';
+
+/** A certificates listing, all under one display name, as two Macs of one person produce. */
+const certificatesListing = (...rows: Array<[id: string, der: string]>) => ({
+  match: '/v1/certificates',
+  status: 200,
+  body: {
+    data: rows.map(([id, der]) => ({
+      id,
+      type: 'certificates',
+      attributes: { displayName: IDENTITY, certificateContent: der },
+    })),
+  },
+});
 
 const boundaryWithCredentials = (
   overrides: Parameters<typeof fakeBoundary>[0] = {},
@@ -103,7 +117,7 @@ const boundaryWithCredentials = (
     commands: [
       {
         match: ['security', 'find-identity'],
-        stdout: `1) ${thumbprint(Buffer.from(MINE_DER, 'base64'))} "Apple Development: Dev Eloper (SKAV8355Y7)"`,
+        stdout: `1) ${thumbprint(MINE_DER)} "${IDENTITY}"`,
       },
     ],
     ...overrides,
@@ -263,9 +277,7 @@ describe('certificateTypeFor', () => {
 describe('localCertificateId', () => {
   it('says how to avoid needing a distribution certificate at all', async () => {
     const boundary = boundaryWithCredentials();
-    const { client } = recordingClient([
-      { match: '/v1/certificates', status: 200, body: { data: [] } },
-    ]);
+    const { client } = recordingClient([certificatesListing()]);
     await expect(localCertificateId(boundary, client, 'DISTRIBUTION')).rejects.toThrow(
       /ota\.exportMethod/,
     );
@@ -274,51 +286,14 @@ describe('localCertificateId', () => {
   it('picks the certificate whose key is here, not another with the same name', async () => {
     const boundary = boundaryWithCredentials();
     const { client } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            {
-              id: 'OTHER_MAC',
-              type: 'certificates',
-              attributes: {
-                displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
-                certificateContent: OTHER_DER,
-              },
-            },
-            {
-              id: 'MINE',
-              type: 'certificates',
-              attributes: {
-                displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
-                certificateContent: MINE_DER,
-              },
-            },
-          ],
-        },
-      },
+      certificatesListing(['OTHER_MAC', OTHER_DER], ['MINE', MINE_DER]),
     ]);
     expect(await localCertificateId(boundary, client)).toBe('MINE');
   });
 
   it('says what to do when no certificate matches', async () => {
     const boundary = boundaryWithCredentials();
-    const { client } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            {
-              id: 'OTHER',
-              type: 'certificates',
-              attributes: { displayName: 'Someone Else', certificateContent: OTHER_DER },
-            },
-          ],
-        },
-      },
-    ]);
+    const { client } = recordingClient([certificatesListing(['OTHER', OTHER_DER])]);
     await expect(localCertificateId(boundary, client)).rejects.toThrow(
       /matches a signing identity in this keychain/,
     );
@@ -503,22 +478,7 @@ describe('provisionVariant', () => {
       status: 201,
       body: { data: { id: 'WIDGET_ROW', type: 'bundleIds' } },
     },
-    {
-      match: '/v1/certificates',
-      status: 200,
-      body: {
-        data: [
-          {
-            id: 'CERT1',
-            type: 'certificates',
-            attributes: {
-              displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
-              certificateContent: MINE_DER,
-            },
-          },
-        ],
-      },
-    },
+    certificatesListing(['CERT1', MINE_DER]),
     { match: '/v1/devices', status: 200, body: { data: [{ id: 'D1' }] } },
     { match: '/v1/profiles?filter', status: 200, body: { data: [] } },
     {
