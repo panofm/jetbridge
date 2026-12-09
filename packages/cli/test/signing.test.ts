@@ -246,6 +246,7 @@ describe('cachedSigning', () => {
     const boundary = boundaryWith({ 'app.mobileprovision': goodPlist() });
     expect(cachedSigning(boundary, project, options)).toEqual({
       byTarget: { Acme: 'Acme wave app' },
+      files: { Acme: `${PROFILE_DIR}/app.mobileprovision` },
     });
   });
 
@@ -335,6 +336,10 @@ describe('cachedSigning', () => {
     });
     expect(cachedSigning(boundary, variantProject, options)).toEqual({
       byTarget: { Acme: 'Acme wave app', 'Upload Widget': 'Acme wave uploadwidget' },
+      files: {
+        Acme: `${PROFILE_DIR}/app.mobileprovision`,
+        'Upload Widget': `${PROFILE_DIR}/widget.mobileprovision`,
+      },
     });
   });
 

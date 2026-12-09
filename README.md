@@ -40,6 +40,14 @@ npx jetbridge link                 # upload, and print a link anyone can install
 
 The destination is a flag, not a separate command: `--device` means the cable, and `--device "Dev's iPhone"` means that one phone. Same for `--simulator`.
 
+To compile on another Mac and install from this one:
+
+1. Add the build Mac to `~/.ssh/config` with key login.
+2. Install Xcode in `/Applications` on the build Mac.
+3. Run `jetbridge install --device --suffix --build-host <ssh-host>`, or set `JETBRIDGE_BUILD_HOST`.
+
+The build Mac compiles with signing off and gets no keys or credentials. This Mac signs and installs.
+
 Deleting anything is a dry run by default — `bundles rm` and `bundles prune` print the plan and stop until you pass `-y`. Apple restores nothing.
 
 ## Variants

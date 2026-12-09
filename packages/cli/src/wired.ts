@@ -20,6 +20,7 @@ import { assertVariantEntitlements, withEntitlementSwap } from './entitlements.j
 import { gitStamp, stampSetting } from './git.js';
 import { fail, type Project } from './project.js';
 import { provisionVariant } from './provision.js';
+import { hostBuild } from './remote.js';
 import { cachedSigning, type SigningProfiles } from './signing.js';
 import { bundleIdFor } from './variant.js';
 import { assertConfiguration } from './xcodeproject.js';
@@ -38,6 +39,8 @@ export interface WiredOptions {
   clean?: boolean;
   /** Bypass the on-disk profile cache — reach for this after a certificate rotation. */
   reprovision?: boolean;
+  /** Compile on this ssh host with signing off, then sign and install from here. */
+  buildHost?: string;
 }
 
 /**
@@ -142,6 +145,8 @@ export async function wiredInstall(
   // Before provisioning, not when the swap runs: a wrong path would otherwise
   // surface after a bundle id and a profile were already registered at Apple.
   if (options.suffix) assertVariantEntitlements(boundary, project);
+  // A host build is signed here with the variant's own profiles; the plain id has none.
+  if (options.buildHost && !options.suffix) fail('--build-host needs a variant: add --suffix');
 
   const report = boundary.report;
   await requireToolchain(boundary, project, ['xcodebuild', 'xcrun']);
@@ -218,7 +223,10 @@ export async function wiredInstall(
       });
       step.data({ profiles: provisioned.map((profile) => profile.profileName) });
       step.detail(provisioned.map((profile) => profile.profileName).join(' + '));
-      return { byTarget: Object.fromEntries(provisioned.map((p) => [p.target, p.profileName])) };
+      return {
+        byTarget: Object.fromEntries(provisioned.map((p) => [p.target, p.profileName])),
+        files: Object.fromEntries(provisioned.map((p) => [p.target, p.installedAt])),
+      };
     }));
 
   await runHook(boundary, project, 'preBuild');
@@ -237,13 +245,20 @@ export async function wiredInstall(
   };
   // The swap is restored the moment the build returns — before the install runs
   // — so a failed or hung install can never leave the working tree dirty.
-  await withEntitlementSwap(
-    boundary,
-    project,
-    { suffix: options.suffix, backupPath: join(scratch, 'project.pbxproj.orig'), configuration },
-    () => build(boundary, project, request),
-  );
-  const appPath = await builtApp(boundary, project, request, 'iphoneos');
+  const swap = {
+    suffix: options.suffix,
+    backupPath: join(scratch, 'project.pbxproj.orig'),
+    configuration,
+  };
+  const { buildHost } = options;
+  // A host build syncs inside the swap, so the host compiles the swapped project too.
+  const appPath = buildHost
+    ? await withEntitlementSwap(boundary, project, swap, () =>
+        hostBuild(boundary, project, request, buildHost, scratch),
+      )
+    : await withEntitlementSwap(boundary, project, swap, () =>
+        build(boundary, project, request),
+      ).then(() => builtApp(boundary, project, request, 'iphoneos'));
 
   await runHook(boundary, project, 'postBuild');
 

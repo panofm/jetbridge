@@ -1,0 +1,269 @@
+/**
+ * Build on another Mac, sign here.
+ *
+ * The build host compiles with signing off and never holds a key: this Mac
+ * signs the product with its own identity and the variant's profiles, so the
+ * install is exactly what a local build would have signed.
+ */
+import { isAbsolute, join, relative } from 'node:path';
+import { z } from 'zod';
+import type { Boundary } from './boundary.js';
+import { buildBase, productPath, type BuildRequest } from './build.js';
+import { fail, type Project } from './project.js';
+import { localSigningThumbprints } from './provision.js';
+import { parsePlist, plistString, plistXml, readPlistFile, type PlistValue } from './plist.js';
+import { parseProfilePlist, variantSettings } from './signing.js';
+
+const Settings = z.array(
+  z.object({ target: z.string(), buildSettings: z.record(z.string(), z.string()) }),
+);
+type TargetSettings = z.infer<typeof Settings>[number];
+const HostOutput = z.object({ scheme: Settings, all: Settings });
+
+const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
+
+/** Where a variant builds on the host, relative to the host's home. */
+export const hostDirectory = (project: Project, suffix: string): string =>
+  `.jetbridge/builds/${project.config.project.baseBundleId}/${suffix}`;
+
+/**
+ * The files the host needs: everything git does not ignore, plus the ignored
+ * files a generator or hook wrote inside the iOS directory. Never the rest of
+ * the ignored tree, which is where `.env` files and keys live.
+ */
+export function syncedFiles(boundary: Boundary, project: Project): string[] {
+  const list = (args: string[]): string[] =>
+    boundary.exec
+      .runSync('git', ['ls-files', '-z', ...args], { cwd: project.root })
+      .stdout.split('\0')
+      .filter(Boolean);
+  const iosDir = relative(project.root, project.iosPath()) || '.';
+  return [
+    ...list(['-c', '-o', '--exclude-standard']),
+    ...list(['-o', '-i', '--exclude-standard', '--', iosDir]).filter(
+      (path) => !/(^|\/)(build|DerivedData|xcuserdata|\.build|\.swiftpm)\//.test(path),
+    ),
+  ];
+}
+
+/** rsync include rules for exactly these files: each one and every directory above it. */
+export function includeRules(files: string[]): string[] {
+  const rules = new Set<string>();
+  for (const file of files) {
+    const parts = file.split('/');
+    for (let depth = 1; depth < parts.length; depth += 1) {
+      rules.add(`/${parts.slice(0, depth).join('/')}/`);
+    }
+    rules.add(`/${file}`);
+  }
+  return [...rules];
+}
+
+/** The host's build, unsigned: no profiles, no keys, no App Store Connect credentials. */
+export function hostBuildArgs(project: Project, request: BuildRequest): string[] {
+  const [flag, path] = project.xcodebuildTarget();
+  return [
+    ...buildBase(project, request, [flag, relative(project.root, path)], '../DD'),
+    'CODE_SIGNING_ALLOWED=NO',
+    ...(request.verbose ? [] : ['-quiet']),
+  ];
+}
+
+/**
+ * A target's entitlements as Xcode would sign them: its entitlements file with
+ * build settings expanded, plus the three keys Xcode adds from the profile.
+ */
+export function signedEntitlements(
+  file: string,
+  settings: Record<string, string>,
+  teamId: string,
+  bundleId: string,
+): Record<string, PlistValue> {
+  const vars: Record<string, string> = {
+    ...settings,
+    AppIdentifierPrefix: `${teamId}.`,
+    TeamIdentifierPrefix: `${teamId}.`,
+  };
+  const expanded = file.replace(/\$[({](\w+)[)}]/g, (_, name: string) => {
+    const value = vars[name];
+    if (value === undefined) fail(`the entitlements use $(${name}), which the build does not set`);
+    return value;
+  });
+  return {
+    ...parsePlist(expanded),
+    'application-identifier': `${teamId}.${bundleId}`,
+    'com.apple.developer.team-identifier': teamId,
+    'get-task-allow': true,
+  };
+}
+
+/** Build on `host`, bring the app back, sign it here; returns the local `.app`. */
+export async function hostBuild(
+  boundary: Boundary,
+  project: Project,
+  request: BuildRequest,
+  host: string,
+  scratch: string,
+): Promise<string> {
+  const { report } = boundary;
+  const directory = hostDirectory(project, request.suffix);
+  const ssh = (script: string) =>
+    boundary.exec.run('ssh', ['-o', 'BatchMode=yes', host, script], { allowFail: true });
+
+  await report.run('sync', `synced to ${host}`, async () => {
+    const rules = join(scratch, 'sync-rules');
+    boundary.fs.write(rules, includeRules(syncedFiles(boundary, project)).join('\n'));
+    const made = await ssh(`mkdir -p ${quote(`${directory}/src`)}`);
+    if (!made.ok) fail(`cannot reach ${host} over ssh:\n${made.stderr.trim()}`);
+    const synced = await boundary.exec.run(
+      'rsync',
+      [
+        '-az',
+        '--delete',
+        '--delete-excluded',
+        `--include-from=${rules}`,
+        '--exclude=*',
+        `${project.root}/`,
+        `${host}:${directory}/src/`,
+      ],
+      { allowFail: true },
+    );
+    if (!synced.ok) fail(`rsync to ${host} failed:\n${synced.stderr.trim()}`);
+  });
+
+  const [flag, path] = project.xcodebuildTarget();
+  const target = `${flag} ${quote(relative(project.root, path))}`;
+  const overrides = [
+    '-configuration',
+    request.configuration,
+    ...variantSettings(request.suffix, request.displayName),
+  ]
+    .map(quote)
+    .join(' ');
+  // The newest Xcode in /Applications: the selected one may be the Command Line Tools.
+  const script = `set -e
+app=$(for app in /Applications/Xcode*.app; do echo "$(defaults read "$app/Contents/version" CFBundleShortVersionString) $app"; done | sort -V | tail -1 | cut -d' ' -f2-)
+[ -n "$app" ] || { echo "no Xcode in /Applications" >&2; exit 1; }
+export DEVELOPER_DIR="$app/Contents/Developer" PATH="/opt/homebrew/bin:$PATH"
+cd ${quote(`${directory}/src`)}
+xcodebuild ${hostBuildArgs(project, request).map(quote).join(' ')} 1>&2
+printf '{"scheme":'; xcodebuild -showBuildSettings -json ${target} -scheme ${quote(project.config.project.scheme)} ${overrides} -sdk iphoneos
+printf ',"all":'; xcodebuild -showBuildSettings -json ${target} -alltargets ${overrides} -sdk iphoneos
+printf '}'`;
+  const settings = await report.run('build', `built on ${host}`, async () => {
+    const result = await ssh(script);
+    if (!result.ok)
+      fail(
+        `the build on ${host} failed:\n${result.stderr.trim().split('\n').slice(-20).join('\n')}`,
+      );
+    return HostOutput.parse(JSON.parse(result.stdout));
+  });
+
+  const app = settings.scheme.find(
+    ({ buildSettings }) => buildSettings.PRODUCT_TYPE === 'com.apple.product-type.application',
+  )?.buildSettings.FULL_PRODUCT_NAME;
+  if (!app) fail(`the scheme ${project.config.project.scheme} builds no app`);
+  const local = productPath(request, app, 'iphoneos');
+  await report.run('pull', 'pulled', async () => {
+    boundary.fs.mkdirp(join(local, '..'));
+    const pulled = await boundary.exec.run(
+      'rsync',
+      [
+        '-az',
+        '--delete',
+        `${host}:${directory}/DD/Build/Products/${request.configuration}-iphoneos/${app}`,
+        join(local, '..'),
+      ],
+      { allowFail: true },
+    );
+    if (!pulled.ok) fail(`rsync from ${host} failed:\n${pulled.stderr.trim()}`);
+  });
+
+  await report.run('sign', 'signed', () =>
+    signApp(boundary, project, local, settings.all, request, scratch),
+  );
+  return local;
+}
+
+async function signApp(
+  boundary: Boundary,
+  project: Project,
+  app: string,
+  settings: TargetSettings[],
+  request: BuildRequest,
+  scratch: string,
+): Promise<void> {
+  const { teamId } = project.config.project;
+  const identities = localSigningThumbprints(boundary);
+
+  const codesign = async (path: string, identity: string, entitlements?: string) => {
+    const args = ['-f', '-s', identity, '--timestamp=none', '--generate-entitlement-der'];
+    const result = await boundary.exec.run(
+      'codesign',
+      [...args, ...(entitlements ? ['--entitlements', entitlements] : []), path],
+      { allowFail: true },
+    );
+    if (!result.ok) fail(`codesign failed for ${path}:\n${result.stderr.trim()}`);
+  };
+
+  /** Inside out: the bundle's own frameworks and dylibs, then the bundle that seals them. */
+  const sign = async (bundle: string) => {
+    const bundleId = plistString(
+      readPlistFile(boundary, join(bundle, 'Info.plist')) ?? {},
+      'CFBundleIdentifier',
+      '',
+    );
+    const target = settings.find(
+      ({ buildSettings }) => buildSettings.PRODUCT_BUNDLE_IDENTIFIER === bundleId,
+    );
+    const profileFile = target && request.profiles.files?.[target.target];
+    const decoded =
+      profileFile && boundary.exec.runSync('security', ['cms', '-D', '-i', profileFile]);
+    const profile = decoded && decoded.ok ? parseProfilePlist(decoded.stdout) : null;
+    if (!target || !profileFile || !profile)
+      fail(`no target or installed profile signs ${bundleId || bundle}`);
+    const identity = [...profile.certificateSha1].find((sha) => identities.has(sha));
+    if (!identity) fail(`no identity in this keychain matches the profile ${profile.name}`);
+
+    const declared = target.buildSettings.CODE_SIGN_ENTITLEMENTS;
+    const root = target.buildSettings.SRCROOT ?? '';
+    const file = declared
+      ? boundary.fs.read(
+          join(project.iosPath(), isAbsolute(declared) ? relative(root, declared) : declared),
+        )
+      : '<plist version="1.0"><dict/></plist>';
+    const entitlements = join(scratch, `${bundleId}.entitlements`);
+    boundary.fs.write(
+      entitlements,
+      plistXml(signedEntitlements(file, target.buildSettings, teamId, bundleId)),
+    );
+
+    const copied = await boundary.exec.run(
+      'cp',
+      [profileFile, join(bundle, 'embedded.mobileprovision')],
+      { allowFail: true },
+    );
+    if (!copied.ok) fail(`could not embed ${profileFile}`);
+    const entries = boundary.fs.readdir(bundle);
+    const nested = [
+      ...entries.filter((name) => name.endsWith('.dylib')).map((name) => join(bundle, name)),
+      ...(entries.includes('Frameworks')
+        ? boundary.fs
+            .readdir(join(bundle, 'Frameworks'))
+            .map((name) => join(bundle, 'Frameworks', name))
+        : []),
+    ];
+    await Promise.all(nested.map((path) => codesign(path, identity)));
+    await codesign(bundle, identity, entitlements);
+  };
+
+  const plugins = join(app, 'PlugIns');
+  const extensions = boundary.fs.exists(plugins)
+    ? boundary.fs
+        .readdir(plugins)
+        .filter((name) => name.endsWith('.appex'))
+        .map((name) => join(plugins, name))
+    : [];
+  await Promise.all(extensions.map(sign));
+  await sign(app);
+}

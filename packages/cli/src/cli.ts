@@ -224,6 +224,11 @@ machine(program.command('install'))
   .option('--reprovision', 'bypass the profile cache and provision fresh (--device only)')
   .option('--verbose', 'stream the whole xcodebuild log instead of the quiet one')
   .option('--derived-data <path>', 'build here instead of the per-variant cache')
+  .option(
+    '--build-host <ssh-host>',
+    'compile on this Mac over ssh, then sign and install from here (--device only)',
+    process.env.JETBRIDGE_BUILD_HOST,
+  )
   .action(async (options) => {
     const { boundary, project } = open();
     const destination = resolveDestination(options);
@@ -231,6 +236,7 @@ machine(program.command('install'))
 
     if (destination.kind === 'simulator') {
       if (options.reprovision) fail('--reprovision only applies to a --device install');
+      if (options.buildHost) fail('--build-host only applies to a --device install');
       await simInstall(boundary, project, {
         ...variant,
         device: destination.id,
@@ -250,6 +256,7 @@ machine(program.command('install'))
       reprovision: Boolean(options.reprovision),
       verbose: Boolean(options.verbose),
       derivedData: options.derivedData,
+      buildHost: options.buildHost,
     });
   });
 

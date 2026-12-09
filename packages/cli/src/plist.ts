@@ -130,3 +130,24 @@ export function readPlistFile(boundary: Boundary, path: string): Record<string, 
   });
   return converted.ok && converted.stdout.includes('<plist') ? parsePlist(converted.stdout) : null;
 }
+
+const encodeEntities = (text: string): string =>
+  text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+/** XML for the same subset `parsePlist` reads: what an entitlements file holds. */
+export function plistXml(root: Record<string, PlistValue>): string {
+  const value = (item: PlistValue): string => {
+    if (typeof item === 'boolean') return item ? '<true/>' : '<false/>';
+    if (typeof item === 'string') return `<string>${encodeEntities(item)}</string>`;
+    if (Array.isArray(item)) return `<array>${item.map(value).join('')}</array>`;
+    const entries = Object.entries(item).map(
+      ([key, entry]) => `<key>${encodeEntities(key)}</key>${value(entry)}`,
+    );
+    return `<dict>${entries.join('')}</dict>`;
+  };
+  return (
+    '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n' +
+    `<plist version="1.0">${value(root)}</plist>\n`
+  );
+}
