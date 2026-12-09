@@ -1,5 +1,13 @@
 # jetbridge
 
+## 0.1.0-rc.7
+
+### Patch Changes
+
+- [#16](https://github.com/panofm/jetbridge/pull/16) [`17584ad`](https://github.com/panofm/jetbridge/commit/17584ad1f8fbc97694189b6a87afe1ba9141a1e3) Thanks [@adamazad](https://github.com/adamazad)! - Provisioning now picks the signing certificate whose private key is in this keychain by its SHA-1 thumbprint, not by its name.
+
+  Two Macs of one person each hold a certificate named "Apple Development: <name>". Matching by name could pick the other Mac's certificate, so every profile was created over a certificate this Mac cannot sign with, and the signing cache never hit. The build then reprovisioned on every run.
+
 ## 0.1.0-rc.6
 
 ### Patch Changes
