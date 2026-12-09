@@ -97,28 +97,77 @@ export function signedEntitlements(
   };
 }
 
-/** Build on `host`, bring the app back, sign it here; returns the local `.app`. */
+export interface BuildHost {
+  /** An ssh destination: `host`, `user@host` or a `~/.ssh/config` alias. */
+  host: string;
+  /** A private key for this host only; otherwise ssh's own configuration decides. */
+  key?: string;
+}
+
+/** Options every ssh and rsync call to the host shares. Never a prompt: a run is unattended. */
+export const sshOptions = ({ key }: BuildHost): string[] => [
+  '-o',
+  'BatchMode=yes',
+  ...(key ? ['-i', key, '-o', 'IdentitiesOnly=yes'] : []),
+];
+
+/** The newest Xcode in /Applications: the host's selected one may be the Command Line Tools. */
+const SELECT_XCODE = `app=$(for app in /Applications/Xcode*.app; do echo "$(defaults read "$app/Contents/version" CFBundleShortVersionString) $app"; done | sort -V | tail -1 | cut -d' ' -f2-)
+[ -n "$app" ] || { echo "no Xcode in /Applications" >&2; exit 1; }
+export DEVELOPER_DIR="$app/Contents/Developer" PATH="/opt/homebrew/bin:$PATH"`;
+
+/** A build needs this much free space on the host: DerivedData for one variant, with packages. */
+export const HOST_FREE_GB = 20;
+
+/** What the host must have before anything is copied to it; prints the Xcode it will use. */
+export const preflightScript = (directory: string): string => `set -e
+${SELECT_XCODE}
+xcodebuild -showsdks 2>/dev/null | grep -q -- '-sdk iphoneos' || { echo "$app has no iOS platform: run xcodebuild -downloadPlatform iOS there" >&2; exit 1; }
+free=$(df -k "$HOME" | awk 'NR==2 {print $4}')
+[ "$free" -ge ${HOST_FREE_GB * 1024 * 1024} ] || { echo "only $((free / 1048576)) GB free in $HOME; a build needs ${HOST_FREE_GB} GB" >&2; exit 1; }
+command -v rsync >/dev/null || { echo "rsync is not installed" >&2; exit 1; }
+mkdir -p ${quote(`${directory}/src`)}
+basename "$app"`;
+
+/** Build on the host, bring the app back, sign it here; returns the local `.app`. */
 export async function hostBuild(
   boundary: Boundary,
   project: Project,
   request: BuildRequest,
-  host: string,
+  buildHost: BuildHost,
   scratch: string,
 ): Promise<string> {
   const { report } = boundary;
+  const { host } = buildHost;
   const directory = hostDirectory(project, request.suffix);
+  const options = sshOptions(buildHost);
   const ssh = (script: string) =>
-    boundary.exec.run('ssh', ['-o', 'BatchMode=yes', host, script], { allowFail: true });
+    boundary.exec.run('ssh', [...options, host, script], { allowFail: true });
+  const rsyncShell = ['ssh', ...options].map(quote).join(' ');
+
+  await report.run('host', `checked ${host}`, async (step) => {
+    const checked = await ssh(preflightScript(directory));
+    const reason = checked.stderr.trim().split('\n').slice(-5).join('\n');
+    // ssh exits 255 for its own failures; the script's checks exit 1.
+    if (checked.code === 255) {
+      fail(
+        `cannot reach --build-host ${host} over ssh:\n${reason}\n` +
+          `Check that \`ssh ${host} true\` works, or pass --build-host-ssh-key <path>.`,
+      );
+    }
+    if (!checked.ok) fail(`--build-host ${host} cannot build this project:\n${reason}`);
+    step.detail(checked.stdout.trim());
+  });
 
   await report.run('sync', `synced to ${host}`, async () => {
     const rules = join(scratch, 'sync-rules');
     boundary.fs.write(rules, includeRules(syncedFiles(boundary, project)).join('\n'));
-    const made = await ssh(`mkdir -p ${quote(`${directory}/src`)}`);
-    if (!made.ok) fail(`cannot reach ${host} over ssh:\n${made.stderr.trim()}`);
     const synced = await boundary.exec.run(
       'rsync',
       [
         '-az',
+        '-e',
+        rsyncShell,
         '--delete',
         '--delete-excluded',
         `--include-from=${rules}`,
@@ -140,11 +189,8 @@ export async function hostBuild(
   ]
     .map(quote)
     .join(' ');
-  // The newest Xcode in /Applications: the selected one may be the Command Line Tools.
   const script = `set -e
-app=$(for app in /Applications/Xcode*.app; do echo "$(defaults read "$app/Contents/version" CFBundleShortVersionString) $app"; done | sort -V | tail -1 | cut -d' ' -f2-)
-[ -n "$app" ] || { echo "no Xcode in /Applications" >&2; exit 1; }
-export DEVELOPER_DIR="$app/Contents/Developer" PATH="/opt/homebrew/bin:$PATH"
+${SELECT_XCODE}
 cd ${quote(`${directory}/src`)}
 xcodebuild ${hostBuildArgs(project, request).map(quote).join(' ')} 1>&2
 printf '{"scheme":'; xcodebuild -showBuildSettings -json ${target} -scheme ${quote(project.config.project.scheme)} ${overrides} -sdk iphoneos
@@ -170,6 +216,8 @@ printf '}'`;
       'rsync',
       [
         '-az',
+        '-e',
+        rsyncShell,
         '--delete',
         `${host}:${directory}/DD/Build/Products/${request.configuration}-iphoneos/${app}`,
         join(local, '..'),

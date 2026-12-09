@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BuildRequest } from '../src/build.js';
 import { projectFrom } from '../src/project.js';
-import { hostBuildArgs, signedEntitlements, syncedFiles } from '../src/remote.js';
+import { hostBuildArgs, signedEntitlements, sshOptions, syncedFiles } from '../src/remote.js';
 import { testConfig } from './helpers/config.js';
 import { fakeBoundary } from './helpers/fake-boundary.js';
 
@@ -70,5 +70,18 @@ describe('signedEntitlements', () => {
     expect(() => signedEntitlements(file, {}, 'TEAM123456', 'io.acme.app.share')).toThrow(
       /HOST_BUNDLE_IDENTIFIER/,
     );
+  });
+});
+
+describe('sshOptions', () => {
+  it("uses only the given key, so agent keys cannot exhaust the host's auth attempts", () => {
+    expect(sshOptions({ host: 'builder', key: '/k/id' })).toEqual([
+      '-o',
+      'BatchMode=yes',
+      '-i',
+      '/k/id',
+      '-o',
+      'IdentitiesOnly=yes',
+    ]);
   });
 });

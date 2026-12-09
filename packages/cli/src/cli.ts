@@ -5,6 +5,7 @@
  * The one piece of real logic here is deciding what a variant is called, which
  * has to be the same answer for every delivery route.
  */
+import { resolve } from 'node:path';
 import chalk from 'chalk';
 import { Command, InvalidArgumentError } from 'commander';
 import { nodeBoundary, nodeReporter, type Boundary } from './boundary.js';
@@ -17,6 +18,7 @@ import { JetbridgeError, fail, loadProject, type Project } from './project.js';
 import { simInstall } from './sim.js';
 import { assertSingleSegment, displayNameFor, sanitizeName, sanitizeSuffix } from './variant.js';
 import { branchSuffix } from './git.js';
+import type { BuildHost } from './remote.js';
 import { wiredInstall } from './wired.js';
 
 interface VariantOptions {
@@ -53,6 +55,21 @@ function resolveVariant(
     suffix: raw ? sanitizeSuffix(raw, project.config) : '',
     displayName: displayNameFor(raw, options.name ?? '', project.config),
   };
+}
+
+/** The build host and its key, with the key checked here rather than as an ssh failure later. */
+function buildHostOf(
+  boundary: Boundary,
+  options: { buildHost?: string; buildHostSshKey?: string },
+): BuildHost | undefined {
+  if (!options.buildHost) {
+    if (options.buildHostSshKey) fail('--build-host-ssh-key needs --build-host <ssh-destination>');
+    return undefined;
+  }
+  if (!options.buildHostSshKey) return { host: options.buildHost };
+  const key = resolve(options.buildHostSshKey.replace(/^~(?=\/)/, boundary.homedir()));
+  if (!boundary.fs.exists(key)) fail(`--build-host-ssh-key: no file at ${key}`);
+  return { host: options.buildHost, key };
 }
 
 const program = new Command();
@@ -225,9 +242,14 @@ machine(program.command('install'))
   .option('--verbose', 'stream the whole xcodebuild log instead of the quiet one')
   .option('--derived-data <path>', 'build here instead of the per-variant cache')
   .option(
-    '--build-host <ssh-host>',
-    'compile on this Mac over ssh, then sign and install from here (--device only)',
+    '--build-host <ssh-destination>',
+    'compile on another Mac over ssh (user@host or a ~/.ssh/config alias), then sign and install from this Mac; needs --device and --suffix',
     process.env.JETBRIDGE_BUILD_HOST,
+  )
+  .option(
+    '--build-host-ssh-key <path>',
+    'private SSH key for --build-host; without it, ssh uses ~/.ssh/config and the ssh agent',
+    process.env.JETBRIDGE_BUILD_HOST_SSH_KEY,
   )
   .action(async (options) => {
     const { boundary, project } = open();
@@ -236,7 +258,8 @@ machine(program.command('install'))
 
     if (destination.kind === 'simulator') {
       if (options.reprovision) fail('--reprovision only applies to a --device install');
-      if (options.buildHost) fail('--build-host only applies to a --device install');
+      if (options.buildHost)
+        fail('--build-host needs --device: a simulator build always runs on this Mac');
       await simInstall(boundary, project, {
         ...variant,
         device: destination.id,
@@ -256,7 +279,7 @@ machine(program.command('install'))
       reprovision: Boolean(options.reprovision),
       verbose: Boolean(options.verbose),
       derivedData: options.derivedData,
-      buildHost: options.buildHost,
+      buildHost: buildHostOf(boundary, options),
     });
   });
 

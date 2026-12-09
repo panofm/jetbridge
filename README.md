@@ -42,11 +42,16 @@ The destination is a flag, not a separate command: `--device` means the cable, a
 
 To compile on another Mac and install from this one:
 
-1. Add the build Mac to `~/.ssh/config` with key login.
-2. Install Xcode in `/Applications` on the build Mac.
-3. Run `jetbridge install --device --suffix --build-host <ssh-host>`, or set `JETBRIDGE_BUILD_HOST`.
+1. On the build Mac: install Xcode with the iOS platform in `/Applications`, and keep 20 GB free.
+2. On this Mac: make sure `ssh <user>@<host> true` works without a password prompt.
+3. Run `jetbridge install --device --suffix --build-host <user>@<host>`.
 
-The build Mac compiles with signing off and gets no keys or credentials. This Mac signs and installs.
+| Flag                   | Environment variable           | Value                                                        |
+| ---------------------- | ------------------------------ | ------------------------------------------------------------ |
+| `--build-host`         | `JETBRIDGE_BUILD_HOST`         | `user@host`, or a `~/.ssh/config` alias                      |
+| `--build-host-ssh-key` | `JETBRIDGE_BUILD_HOST_SSH_KEY` | private key path; default: `~/.ssh/config` and the ssh agent |
+
+Before it copies files, jetbridge checks the build Mac for ssh access, Xcode, the iOS platform, free space and rsync, and stops with the reason. The build Mac compiles with signing off and gets no keys or credentials. This Mac signs and installs.
 
 Deleting anything is a dry run by default — `bundles rm` and `bundles prune` print the plan and stop until you pass `-y`. Apple restores nothing.
 

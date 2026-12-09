@@ -20,7 +20,7 @@ import { assertVariantEntitlements, withEntitlementSwap } from './entitlements.j
 import { gitStamp, stampSetting } from './git.js';
 import { fail, type Project } from './project.js';
 import { provisionVariant } from './provision.js';
-import { hostBuild } from './remote.js';
+import { hostBuild, type BuildHost } from './remote.js';
 import { cachedSigning, type SigningProfiles } from './signing.js';
 import { bundleIdFor } from './variant.js';
 import { assertConfiguration } from './xcodeproject.js';
@@ -40,7 +40,7 @@ export interface WiredOptions {
   /** Bypass the on-disk profile cache — reach for this after a certificate rotation. */
   reprovision?: boolean;
   /** Compile on this ssh host with signing off, then sign and install from here. */
-  buildHost?: string;
+  buildHost?: BuildHost;
 }
 
 /**
@@ -146,7 +146,8 @@ export async function wiredInstall(
   // surface after a bundle id and a profile were already registered at Apple.
   if (options.suffix) assertVariantEntitlements(boundary, project);
   // A host build is signed here with the variant's own profiles; the plain id has none.
-  if (options.buildHost && !options.suffix) fail('--build-host needs a variant: add --suffix');
+  if (options.buildHost && !options.suffix)
+    fail('--build-host needs --suffix: only a variant is signed with profiles this Mac holds');
 
   const report = boundary.report;
   await requireToolchain(boundary, project, ['xcodebuild', 'xcrun']);
