@@ -2,13 +2,17 @@
  * Signing: the build settings that point a variant build at its profiles, and
  * the on-disk cache that lets a repeat install skip provisioning entirely.
  */
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { Boundary } from './boundary.js';
 import type { ResolvedTarget } from './bundle-ids.js';
 import { resolveTargets } from './bundle-ids.js';
 import type { Project } from './project.js';
-import { profileDirectory, profileNameFor } from './provision.js';
+import {
+  localSigningThumbprints,
+  profileDirectory,
+  profileNameFor,
+  thumbprint,
+} from './provision.js';
 
 export interface SigningProfiles {
   /** Target name → provisioning profile name. */
@@ -69,23 +73,9 @@ export function parseProfilePlist(xml: string): ParsedProfile | null {
     xml,
   )?.[1];
   for (const match of (certificateBlock ?? '').matchAll(/<data>([\s\S]*?)<\/data>/g)) {
-    const der = Buffer.from(match[1]!.replace(/\s+/g, ''), 'base64');
-    certificateSha1.add(createHash('sha1').update(der).digest('hex').toUpperCase());
+    certificateSha1.add(thumbprint(match[1]!));
   }
   return { name, expiresMs: Date.parse(expires), devices, certificateSha1 };
-}
-
-/** SHA-1 thumbprints of every codesigning identity whose key is in this keychain. */
-export function localSigningThumbprints(boundary: Boundary): Set<string> {
-  const output = boundary.exec.runSync('security', [
-    'find-identity',
-    '-v',
-    '-p',
-    'codesigning',
-  ]).stdout;
-  const thumbprints = new Set<string>();
-  for (const match of output.matchAll(/\b([0-9A-F]{40})\b/g)) thumbprints.add(match[1]!);
-  return thumbprints;
 }
 
 /** A profile within this long of expiry is treated as already expired. */

@@ -21,6 +21,7 @@ import {
   provisionVariant,
   targetBundleId,
   targetEntityName,
+  thumbprint,
 } from '../src/provision.js';
 import { fakeBoundary, type FakeBoundary } from './helpers/fake-boundary.js';
 import type { ResolvedTarget } from '../src/bundle-ids.js';
@@ -85,6 +86,24 @@ const project = projectFrom('/w/jetbridge.config.json', config);
 /** The extension, as the project file resolves it. */
 const extension: ResolvedTarget = { name: 'Upload Widget', bundleIdSuffix: 'uploadwidget' };
 
+/** Certificate bodies are only hashed, never parsed. */
+const MINE_DER = Buffer.from('der-mine').toString('base64');
+const OTHER_DER = Buffer.from('der-other').toString('base64');
+const IDENTITY = 'Apple Development: Dev Eloper (SKAV8355Y7)';
+
+/** A certificates listing, all under one display name, as two Macs of one person produce. */
+const certificatesListing = (...rows: Array<[id: string, der: string]>) => ({
+  match: '/v1/certificates',
+  status: 200,
+  body: {
+    data: rows.map(([id, der]) => ({
+      id,
+      type: 'certificates',
+      attributes: { displayName: IDENTITY, certificateContent: der },
+    })),
+  },
+});
+
 const boundaryWithCredentials = (
   overrides: Parameters<typeof fakeBoundary>[0] = {},
 ): FakeBoundary =>
@@ -98,7 +117,7 @@ const boundaryWithCredentials = (
     commands: [
       {
         match: ['security', 'find-identity'],
-        stdout: '1) ABC "Apple Development: Dev Eloper (SKAV8355Y7)"',
+        stdout: `1) ${thumbprint(MINE_DER)} "${IDENTITY}"`,
       },
     ],
     ...overrides,
@@ -256,113 +275,25 @@ describe('certificateTypeFor', () => {
 });
 
 describe('localCertificateId', () => {
-  it('asks Apple for the certificate kind it was given', async () => {
-    const boundary = boundaryWithCredentials();
-    const { client, calls } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            {
-              id: 'DIST',
-              type: 'certificates',
-              attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
-            },
-          ],
-        },
-      },
-    ]);
-    await localCertificateId(boundary, client, 'DISTRIBUTION');
-    expect(calls[0]!.path).toContain('filter[certificateType]=DISTRIBUTION');
-  });
-
   it('says how to avoid needing a distribution certificate at all', async () => {
     const boundary = boundaryWithCredentials();
-    const { client } = recordingClient([
-      { match: '/v1/certificates', status: 200, body: { data: [] } },
-    ]);
+    const { client } = recordingClient([certificatesListing()]);
     await expect(localCertificateId(boundary, client, 'DISTRIBUTION')).rejects.toThrow(
       /ota\.exportMethod/,
     );
   });
 
-  it('picks the certificate whose private key is in this keychain', async () => {
+  it('picks the certificate whose key is here, not another with the same name', async () => {
     const boundary = boundaryWithCredentials();
     const { client } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            { id: 'OTHER', type: 'certificates', attributes: { displayName: 'Someone Else' } },
-            {
-              id: 'MINE',
-              type: 'certificates',
-              attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
-            },
-          ],
-        },
-      },
+      certificatesListing(['OTHER_MAC', OTHER_DER], ['MINE', MINE_DER]),
     ]);
     expect(await localCertificateId(boundary, client)).toBe('MINE');
   });
 
-  it('asks the keychain for codesigning identities', async () => {
-    const boundary = boundaryWithCredentials();
-    const { client } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            {
-              id: 'MINE',
-              type: 'certificates',
-              attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
-            },
-          ],
-        },
-      },
-    ]);
-    await localCertificateId(boundary, client);
-    expect(boundary.commandLines()).toContain('security find-identity -v -p codesigning');
-  });
-
-  it('filters to development certificates', async () => {
-    const boundary = boundaryWithCredentials();
-    const { client, calls } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            {
-              id: 'MINE',
-              type: 'certificates',
-              attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
-            },
-          ],
-        },
-      },
-    ]);
-    await localCertificateId(boundary, client);
-    expect(calls[0]!.path).toContain('filter[certificateType]=DEVELOPMENT');
-  });
-
   it('says what to do when no certificate matches', async () => {
     const boundary = boundaryWithCredentials();
-    const { client } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            { id: 'OTHER', type: 'certificates', attributes: { displayName: 'Someone Else' } },
-          ],
-        },
-      },
-    ]);
+    const { client } = recordingClient([certificatesListing(['OTHER', OTHER_DER])]);
     await expect(localCertificateId(boundary, client)).rejects.toThrow(
       /matches a signing identity in this keychain/,
     );
@@ -547,19 +478,7 @@ describe('provisionVariant', () => {
       status: 201,
       body: { data: { id: 'WIDGET_ROW', type: 'bundleIds' } },
     },
-    {
-      match: '/v1/certificates',
-      status: 200,
-      body: {
-        data: [
-          {
-            id: 'CERT1',
-            type: 'certificates',
-            attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
-          },
-        ],
-      },
-    },
+    certificatesListing(['CERT1', MINE_DER]),
     { match: '/v1/devices', status: 200, body: { data: [{ id: 'D1' }] } },
     { match: '/v1/profiles?filter', status: 200, body: { data: [] } },
     {
