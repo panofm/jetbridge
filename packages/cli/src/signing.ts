@@ -17,6 +17,8 @@ import {
 export interface SigningProfiles {
   /** Target name → provisioning profile name. */
   byTarget: Record<string, string>;
+  /** Target name → the installed profile file, when known; signing outside Xcode embeds it. */
+  files?: Record<string, string>;
 }
 
 /** `JETBRIDGE_PROFILE_APP` for the app, `JETBRIDGE_PROFILE_UPLOADWIDGET` for an extension. */
@@ -49,7 +51,7 @@ export function variantSettings(suffix: string, displayName: string): string[] {
   ];
 }
 
-interface ParsedProfile {
+export interface ParsedProfile {
   name: string;
   expiresMs: number;
   devices: Set<string>;
@@ -78,6 +80,22 @@ export function parseProfilePlist(xml: string): ParsedProfile | null {
   return { name, expiresMs: Date.parse(expires), devices, certificateSha1 };
 }
 
+/** Every readable profile Xcode has installed, with where it lives. */
+export function* installedProfiles(
+  boundary: Boundary,
+): Generator<{ path: string; profile: ParsedProfile }> {
+  const directory = profileDirectory(boundary);
+  if (!boundary.fs.exists(directory)) return;
+  for (const file of boundary.fs.readdir(directory)) {
+    if (!file.endsWith('.mobileprovision')) continue;
+    const path = join(directory, file);
+    const decoded = boundary.exec.runSync('security', ['cms', '-D', '-i', path]);
+    if (!decoded.ok) continue;
+    const profile = parseProfilePlist(decoded.stdout);
+    if (profile) yield { path, profile };
+  }
+}
+
 /** A profile within this long of expiry is treated as already expired. */
 const EXPIRY_MARGIN_MS = 24 * 60 * 60 * 1000;
 
@@ -104,8 +122,7 @@ export function cachedSigning(
 ): SigningProfiles | null {
   try {
     const config = project.config;
-    const directory = profileDirectory(boundary);
-    if (!boundary.fs.exists(directory)) return null;
+    if (!boundary.fs.exists(profileDirectory(boundary))) return null;
     const identities = localSigningThumbprints(boundary);
     if (identities.size === 0) return null;
 
@@ -119,14 +136,9 @@ export function cachedSigning(
     if (options.deviceUdids.length === 0 || options.deviceUdids.some((udid) => !udid)) return null;
 
     const found: Record<string, string> = {};
-    for (const file of boundary.fs.readdir(directory)) {
-      if (!file.endsWith('.mobileprovision')) continue;
+    const files: Record<string, string> = {};
+    for (const { path, profile: parsed } of installedProfiles(boundary)) {
       if (Object.keys(found).length === wanted.size) break;
-
-      const decoded = boundary.exec.runSync('security', ['cms', '-D', '-i', join(directory, file)]);
-      if (!decoded.ok) continue;
-      const parsed = parseProfilePlist(decoded.stdout);
-      if (!parsed) continue;
 
       const targetName = wanted.get(parsed.name);
       if (!targetName) continue;
@@ -136,9 +148,10 @@ export function cachedSigning(
       if (![...parsed.certificateSha1].some((sha) => identities.has(sha))) continue;
 
       found[targetName] = parsed.name;
+      files[targetName] = path;
     }
 
-    return Object.keys(found).length === wanted.size ? { byTarget: found } : null;
+    return Object.keys(found).length === wanted.size ? { byTarget: found, files } : null;
   } catch {
     return null;
   }
