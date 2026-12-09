@@ -7,10 +7,10 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { ResolvedTarget } from '../src/bundle-ids.js';
 import { projectFrom } from '../src/project.js';
+import { localSigningThumbprints } from '../src/provision.js';
 import { PBXPROJ, PBXPROJ_PATH } from './helpers/pbxproj.js';
 import {
   cachedSigning,
-  localSigningThumbprints,
   parseProfilePlist,
   profileSettingName,
   signSettings,

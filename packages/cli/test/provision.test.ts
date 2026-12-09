@@ -21,6 +21,7 @@ import {
   provisionVariant,
   targetBundleId,
   targetEntityName,
+  thumbprint,
 } from '../src/provision.js';
 import { fakeBoundary, type FakeBoundary } from './helpers/fake-boundary.js';
 import type { ResolvedTarget } from '../src/bundle-ids.js';
@@ -85,6 +86,10 @@ const project = projectFrom('/w/jetbridge.config.json', config);
 /** The extension, as the project file resolves it. */
 const extension: ResolvedTarget = { name: 'Upload Widget', bundleIdSuffix: 'uploadwidget' };
 
+/** Certificate bodies are only hashed, never parsed. */
+const MINE_DER = Buffer.from('der-mine').toString('base64');
+const OTHER_DER = Buffer.from('der-other').toString('base64');
+
 const boundaryWithCredentials = (
   overrides: Parameters<typeof fakeBoundary>[0] = {},
 ): FakeBoundary =>
@@ -98,7 +103,7 @@ const boundaryWithCredentials = (
     commands: [
       {
         match: ['security', 'find-identity'],
-        stdout: '1) ABC "Apple Development: Dev Eloper (SKAV8355Y7)"',
+        stdout: `1) ${thumbprint(Buffer.from(MINE_DER, 'base64'))} "Apple Development: Dev Eloper (SKAV8355Y7)"`,
       },
     ],
     ...overrides,
@@ -267,7 +272,10 @@ describe('localCertificateId', () => {
             {
               id: 'DIST',
               type: 'certificates',
-              attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
+              attributes: {
+                displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
+                certificateContent: MINE_DER,
+              },
             },
           ],
         },
@@ -295,11 +303,49 @@ describe('localCertificateId', () => {
         status: 200,
         body: {
           data: [
-            { id: 'OTHER', type: 'certificates', attributes: { displayName: 'Someone Else' } },
+            {
+              id: 'OTHER',
+              type: 'certificates',
+              attributes: { displayName: 'Someone Else', certificateContent: OTHER_DER },
+            },
             {
               id: 'MINE',
               type: 'certificates',
-              attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
+              attributes: {
+                displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
+                certificateContent: MINE_DER,
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    expect(await localCertificateId(boundary, client)).toBe('MINE');
+  });
+
+  it('tells apart two certificates with the same name by whose key is here', async () => {
+    const boundary = boundaryWithCredentials();
+    const { client } = recordingClient([
+      {
+        match: '/v1/certificates',
+        status: 200,
+        body: {
+          data: [
+            {
+              id: 'OTHER_MAC',
+              type: 'certificates',
+              attributes: {
+                displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
+                certificateContent: OTHER_DER,
+              },
+            },
+            {
+              id: 'MINE',
+              type: 'certificates',
+              attributes: {
+                displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
+                certificateContent: MINE_DER,
+              },
             },
           ],
         },
@@ -319,7 +365,10 @@ describe('localCertificateId', () => {
             {
               id: 'MINE',
               type: 'certificates',
-              attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
+              attributes: {
+                displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
+                certificateContent: MINE_DER,
+              },
             },
           ],
         },
@@ -340,7 +389,10 @@ describe('localCertificateId', () => {
             {
               id: 'MINE',
               type: 'certificates',
-              attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
+              attributes: {
+                displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
+                certificateContent: MINE_DER,
+              },
             },
           ],
         },
@@ -358,7 +410,11 @@ describe('localCertificateId', () => {
         status: 200,
         body: {
           data: [
-            { id: 'OTHER', type: 'certificates', attributes: { displayName: 'Someone Else' } },
+            {
+              id: 'OTHER',
+              type: 'certificates',
+              attributes: { displayName: 'Someone Else', certificateContent: OTHER_DER },
+            },
           ],
         },
       },
@@ -555,7 +611,10 @@ describe('provisionVariant', () => {
           {
             id: 'CERT1',
             type: 'certificates',
-            attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
+            attributes: {
+              displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)',
+              certificateContent: MINE_DER,
+            },
           },
         ],
       },

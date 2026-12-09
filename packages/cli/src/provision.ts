@@ -10,6 +10,7 @@
  * of the same name is reused while it is active and still covers the bundle
  * id, the certificate and every enabled device; otherwise it is recreated.
  */
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import {
   asArray,
@@ -121,17 +122,29 @@ export function certificateTypeFor(profileType: string): 'DEVELOPMENT' | 'DISTRI
  * The account may hold certificates belonging to other machines; signing with
  * one of those fails at build time with an error that names nothing useful.
  */
+/** SHA-1 thumbprints of every codesigning identity whose key is in this keychain. */
+export function localSigningThumbprints(boundary: Boundary): Set<string> {
+  const output = boundary.exec.runSync('security', [
+    'find-identity',
+    '-v',
+    '-p',
+    'codesigning',
+  ]).stdout;
+  const thumbprints = new Set<string>();
+  for (const match of output.matchAll(/\b([0-9A-F]{40})\b/g)) thumbprints.add(match[1]!);
+  return thumbprints;
+}
+
+/** The SHA-1 thumbprint `security find-identity` prints for a certificate. */
+export const thumbprint = (der: Buffer): string =>
+  createHash('sha1').update(der).digest('hex').toUpperCase();
+
 export async function localCertificateId(
   boundary: Boundary,
   client: AscClient,
   certificateType: 'DEVELOPMENT' | 'DISTRIBUTION' = 'DEVELOPMENT',
 ): Promise<string> {
-  const identities = boundary.exec.runSync('security', [
-    'find-identity',
-    '-v',
-    '-p',
-    'codesigning',
-  ]);
+  const identities = localSigningThumbprints(boundary);
   const certificates = await client.request<AscDocument>(
     'GET',
     `/v1/certificates?filter[certificateType]=${certificateType}&limit=50`,
@@ -141,9 +154,12 @@ export async function localCertificateId(
       `could not list signing certificates: ${errorText(certificates.status, certificates.body)}`,
     );
   }
+  // By thumbprint, not name: two certificates can share a display name while only one key is here.
   const match = asArray(certificates.body.data).find((certificate) => {
-    const displayName = certificate.attributes.displayName;
-    return typeof displayName === 'string' && identities.stdout.includes(displayName);
+    const content = certificate.attributes.certificateContent;
+    return (
+      typeof content === 'string' && identities.has(thumbprint(Buffer.from(content, 'base64')))
+    );
   });
   if (!match) {
     const distribution = certificateType === 'DISTRIBUTION';
