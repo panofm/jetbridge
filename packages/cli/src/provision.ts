@@ -117,11 +117,6 @@ export function certificateTypeFor(profileType: string): 'DEVELOPMENT' | 'DISTRI
   return profileType === 'IOS_APP_DEVELOPMENT' ? 'DEVELOPMENT' : 'DISTRIBUTION';
 }
 
-/**
- * The certificate whose private key is actually in this keychain.
- * The account may hold certificates belonging to other machines; signing with
- * one of those fails at build time with an error that names nothing useful.
- */
 /** SHA-1 thumbprints of every codesigning identity whose key is in this keychain. */
 export function localSigningThumbprints(boundary: Boundary): Set<string> {
   const output = boundary.exec.runSync('security', [
@@ -139,6 +134,11 @@ export function localSigningThumbprints(boundary: Boundary): Set<string> {
 export const thumbprint = (der: Buffer): string =>
   createHash('sha1').update(der).digest('hex').toUpperCase();
 
+/**
+ * The certificate whose private key is actually in this keychain.
+ * The account may hold certificates belonging to other machines; signing with
+ * one of those fails at build time with an error that names nothing useful.
+ */
 export async function localCertificateId(
   boundary: Boundary,
   client: AscClient,
