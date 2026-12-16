@@ -46,8 +46,12 @@ export function syncedFiles(boundary: Boundary, project: Project): string[] {
   ];
 }
 
-/** rsync include rules for exactly these files: each one and every directory above it. */
-export function includeRules(files: string[]): string[] {
+/**
+ * An rsync `--include-from` file for exactly these files: each one and every
+ * directory above it. Every line ends in a newline: macOS's openrsync ignores an
+ * unterminated last line, which silently left the last file off the host.
+ */
+export function includeRules(files: string[]): string {
   const rules = new Set<string>();
   for (const file of files) {
     const parts = file.split('/');
@@ -56,7 +60,7 @@ export function includeRules(files: string[]): string[] {
     }
     rules.add(`/${file}`);
   }
-  return [...rules];
+  return [...rules].map((rule) => `${rule}\n`).join('');
 }
 
 /** The host's build, unsigned: no profiles, no keys, no App Store Connect credentials. */
@@ -161,7 +165,7 @@ export async function hostBuild(
 
   await report.run('sync', `synced to ${host}`, async () => {
     const rules = join(scratch, 'sync-rules');
-    boundary.fs.write(rules, includeRules(syncedFiles(boundary, project)).join('\n'));
+    boundary.fs.write(rules, includeRules(syncedFiles(boundary, project)));
     const synced = await boundary.exec.run(
       'rsync',
       [
