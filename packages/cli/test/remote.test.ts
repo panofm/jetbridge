@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { BuildRequest } from '../src/build.js';
 import { projectFrom } from '../src/project.js';
-import { hostBuildArgs, signedEntitlements, sshOptions, syncedFiles } from '../src/remote.js';
+import {
+  hostBuildArgs,
+  includeRules,
+  signedEntitlements,
+  sshOptions,
+  syncedFiles,
+} from '../src/remote.js';
 import { testConfig } from './helpers/config.js';
 import { fakeBoundary } from './helpers/fake-boundary.js';
 
@@ -42,6 +48,15 @@ describe('syncedFiles', () => {
       'README.md',
       'ios/Acme.xcodeproj/project.pbxproj',
     ]);
+  });
+});
+
+describe('includeRules', () => {
+  it('includes each file and its directories, and ends the last rule in a newline', () => {
+    // openrsync ignores an unterminated last line, so the last file never reached the host.
+    expect(includeRules(['ios/App.swift', 'ios/generated/links.json'])).toBe(
+      '/ios/\n/ios/App.swift\n/ios/generated/\n/ios/generated/links.json\n',
+    );
   });
 });
 
