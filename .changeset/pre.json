@@ -13,6 +13,7 @@
     "ota-publisher",
     "paginate-listings",
     "post-install-hook",
-    "reuse-profiles"
+    "reuse-profiles",
+    "sync-last-file"
   ]
 }

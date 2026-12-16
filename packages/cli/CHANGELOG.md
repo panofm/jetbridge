@@ -1,5 +1,11 @@
 # jetbridge
 
+## 0.1.0-rc.9
+
+### Patch Changes
+
+- [#20](https://github.com/panofm/jetbridge/pull/20) [`1080dc2`](https://github.com/panofm/jetbridge/commit/1080dc2ab95af58bfc00c5ee0a41eebbbde4e7ae) Thanks [@adamazad](https://github.com/adamazad)! - `install --build-host` copies the last file in its sync list to the build Mac again. macOS's rsync (openrsync) ignores the last line of a rules file that has no final newline, so one file was always left off the host: a generated resource failed the build, and an optional `#include?` xcconfig was silently dropped.
+
 ## 0.1.0-rc.8
 
 ### Minor Changes
