@@ -6,10 +6,11 @@
  * the local development certificate and every enabled device, and install it
  * where Xcode looks for it.
  *
- * Idempotent by design. An existing bundle id is success; an existing profile
- * of the same name is deleted and recreated, because its device list and
- * certificate go stale the moment a new phone is registered.
+ * Idempotent by design. An existing bundle id is success. An existing profile
+ * of the same name is reused while it is active and still covers the bundle
+ * id, the certificate and every enabled device; otherwise it is recreated.
  */
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import {
   asArray,
@@ -17,6 +18,7 @@ import {
   describeAscError,
   type AscClient,
   type AscDocument,
+  type AscResponse,
   type AscResource,
 } from './asc.js';
 import type { Boundary } from './boundary.js';
@@ -47,7 +49,17 @@ export interface ProvisionOptions {
   profileType?: string;
 }
 
-const errorText = (status: number, body: unknown): string => `${status} ${describeAscError(body)}`;
+/** The response's rows, or a failure naming what could not be done. */
+function rowsOr(
+  result: AscResponse<AscDocument>,
+  what: string,
+  ...expected: number[]
+): AscResource[] {
+  if (!expected.includes(result.status)) {
+    fail(`could not ${what}: ${result.status} ${describeAscError(result.body)}`);
+  }
+  return asArray(result.body.data);
+}
 
 /** Register the bundle id if it is not there already, and return its row id. */
 export async function ensureBundleId(
@@ -74,12 +86,7 @@ export async function ensureBundleId(
       attributes: { identifier, name, platform: 'IOS' },
     },
   });
-  if (created.status !== 201) {
-    fail(
-      `could not register the bundle id ${identifier}: ${errorText(created.status, created.body)}`,
-    );
-  }
-  const row = asArray(created.body.data)[0];
+  const row = rowsOr(created, `register the bundle id ${identifier}`, 201)[0];
   if (!row) fail(`App Store Connect registered ${identifier} but returned no id`);
   return row.id;
 }
@@ -98,9 +105,7 @@ export async function ensureCapabilities(
       },
     });
     // 409 means it is already enabled, or implied by another capability.
-    if (![200, 201, 409].includes(result.status)) {
-      fail(`could not enable ${capability}: ${errorText(result.status, result.body)}`);
-    }
+    rowsOr(result, `enable ${capability}`, 200, 201, 409);
   }
 }
 
@@ -116,6 +121,23 @@ export function certificateTypeFor(profileType: string): 'DEVELOPMENT' | 'DISTRI
   return profileType === 'IOS_APP_DEVELOPMENT' ? 'DEVELOPMENT' : 'DISTRIBUTION';
 }
 
+/** SHA-1 thumbprints of every codesigning identity whose key is in this keychain. */
+export function localSigningThumbprints(boundary: Boundary): Set<string> {
+  const output = boundary.exec.runSync('security', [
+    'find-identity',
+    '-v',
+    '-p',
+    'codesigning',
+  ]).stdout;
+  const thumbprints = new Set<string>();
+  for (const match of output.matchAll(/\b([0-9A-F]{40})\b/g)) thumbprints.add(match[1]!);
+  return thumbprints;
+}
+
+/** The SHA-1 thumbprint `security find-identity` prints for a base64 DER certificate. */
+export const thumbprint = (base64: string): string =>
+  createHash('sha1').update(Buffer.from(base64, 'base64')).digest('hex').toUpperCase();
+
 /**
  * The certificate whose private key is actually in this keychain.
  * The account may hold certificates belonging to other machines; signing with
@@ -126,24 +148,15 @@ export async function localCertificateId(
   client: AscClient,
   certificateType: 'DEVELOPMENT' | 'DISTRIBUTION' = 'DEVELOPMENT',
 ): Promise<string> {
-  const identities = boundary.exec.runSync('security', [
-    'find-identity',
-    '-v',
-    '-p',
-    'codesigning',
-  ]);
+  const identities = localSigningThumbprints(boundary);
   const certificates = await client.request<AscDocument>(
     'GET',
     `/v1/certificates?filter[certificateType]=${certificateType}&limit=50`,
   );
-  if (certificates.status !== 200) {
-    fail(
-      `could not list signing certificates: ${errorText(certificates.status, certificates.body)}`,
-    );
-  }
-  const match = asArray(certificates.body.data).find((certificate) => {
-    const displayName = certificate.attributes.displayName;
-    return typeof displayName === 'string' && identities.stdout.includes(displayName);
+  // By thumbprint, not name: two certificates can share a display name while only one key is here.
+  const match = rowsOr(certificates, 'list signing certificates', 200).find((certificate) => {
+    const content = certificate.attributes.certificateContent;
+    return typeof content === 'string' && identities.has(thumbprint(content));
   });
   if (!match) {
     const distribution = certificateType === 'DISTRIBUTION';
@@ -167,10 +180,7 @@ export async function enabledDeviceIds(client: AscClient): Promise<string[]> {
     'GET',
     '/v1/devices?filter[platform]=IOS&filter[status]=ENABLED&limit=200',
   );
-  if (devices.status !== 200) {
-    fail(`could not list registered devices: ${errorText(devices.status, devices.body)}`);
-  }
-  return asArray(devices.body.data).map((device) => device.id);
+  return rowsOr(devices, 'list registered devices', 200).map((device) => device.id);
 }
 
 /**
@@ -190,27 +200,80 @@ export function profileUuid(contents: Uint8Array): string {
   return uuid;
 }
 
+/** A profile expiring sooner than this is recreated rather than reused. */
+const PROFILE_EXPIRY_MARGIN_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface ProfileOptions {
+  name: string;
+  bundleRowId: string;
+  certificateId: string;
+  deviceIds: string[];
+  profileType: string;
+}
+
+async function linkedIds(client: AscClient, path: string): Promise<string[] | null> {
+  const result = await client.request<AscDocument>('GET', path);
+  // A further page means the set is larger than one read: treat it as unknown.
+  if (result.status !== 200 || result.body.links?.next) return null;
+  return asArray(result.body.data).map((row) => row.id);
+}
+
+/** Whether an existing profile already signs what this run would create it for. */
+export async function profileStillValid(
+  client: AscClient,
+  row: AscResource,
+  options: ProfileOptions,
+  now: Date,
+): Promise<boolean> {
+  const { profileState, profileType, expirationDate, profileContent } = row.attributes;
+  if (profileState !== 'ACTIVE' || profileType !== options.profileType) return false;
+  if (typeof profileContent !== 'string') return false;
+  const expires = Date.parse(String(expirationDate));
+  if (!(expires - now.getTime() > PROFILE_EXPIRY_MARGIN_MS)) return false;
+
+  const base = `/v1/profiles/${row.id}/relationships`;
+  const bundle = await linkedIds(client, `${base}/bundleId`);
+  if (!bundle?.includes(options.bundleRowId)) return false;
+  const certificates = await linkedIds(client, `${base}/certificates?limit=200`);
+  if (!certificates?.includes(options.certificateId)) return false;
+  const devices = await linkedIds(client, `${base}/devices?limit=200`);
+  return devices !== null && options.deviceIds.every((id) => devices.includes(id));
+}
+
+function installProfile(
+  boundary: Boundary,
+  encoded: string,
+): { uuid: string; installedAt: string } {
+  const contents = Buffer.from(encoded, 'base64');
+  const uuid = profileUuid(contents);
+  const installedAt = join(profileDirectory(boundary), `${uuid}.mobileprovision`);
+  boundary.fs.write(installedAt, new Uint8Array(contents));
+  return { uuid, installedAt };
+}
+
 export async function ensureProfile(
   boundary: Boundary,
   client: AscClient,
-  options: {
-    name: string;
-    bundleRowId: string;
-    certificateId: string;
-    deviceIds: string[];
-    profileType: string;
-  },
+  options: ProfileOptions,
+  now = new Date(),
 ): Promise<{ uuid: string; installedAt: string }> {
   const existing = await client.request<AscDocument>(
     'GET',
     `/v1/profiles?filter[name]=${encodeURIComponent(options.name)}&limit=5`,
   );
-  if (existing.status === 200) {
-    for (const row of asArray(existing.body.data)) {
-      if (row.attributes.name === options.name) {
-        await client.request('DELETE', `/v1/profiles/${row.id}`);
-      }
+  // Apple's name filter matches by prefix, like the bundle id filter.
+  const named =
+    existing.status === 200
+      ? asArray(existing.body.data).filter((row) => row.attributes.name === options.name)
+      : [];
+  for (const row of named) {
+    if (await profileStillValid(client, row, options, now)) {
+      boundary.log.step(`reusing profile ${options.name}`);
+      return installProfile(boundary, row.attributes.profileContent as string);
     }
+  }
+  for (const row of named) {
+    await client.request('DELETE', `/v1/profiles/${row.id}`);
   }
 
   const created = await client.request<AscDocument>('POST', '/v1/profiles', {
@@ -224,20 +287,10 @@ export async function ensureProfile(
       },
     },
   });
-  if (created.status !== 201) {
-    fail(
-      `could not create the profile "${options.name}": ${errorText(created.status, created.body)}`,
-    );
-  }
-
-  const row = asArray(created.body.data)[0] as AscResource | undefined;
+  const row = rowsOr(created, `create the profile "${options.name}"`, 201)[0];
   const encoded = row?.attributes.profileContent;
   if (typeof encoded !== 'string') fail(`the profile "${options.name}" came back empty`);
-  const contents = Buffer.from(encoded, 'base64');
-  const uuid = profileUuid(contents);
-  const installedAt = join(profileDirectory(boundary), `${uuid}.mobileprovision`);
-  boundary.fs.write(installedAt, new Uint8Array(contents));
-  return { uuid, installedAt };
+  return installProfile(boundary, encoded);
 }
 
 /** `<base>.<slug>` for the app; the app's id plus one segment for an extension. */

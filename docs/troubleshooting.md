@@ -245,7 +245,7 @@ signing: cached profiles already cover these devices — skipping provisioning
 jetbridge bundles provision wave
 ```
 
-That registers what is missing and recreates the profile with the current certificate and the current device list. It is also the answer after you register a new phone: a profile minted before that phone existed does not cover it.
+That registers what is missing, recreates the profile if it no longer covers the current certificate and device list, and installs it again. It is also the answer after you register a new phone: a profile minted before that phone existed does not cover it.
 
 If a build still fails, `--reprovision` on the install bypasses the profile cache for that run:
 

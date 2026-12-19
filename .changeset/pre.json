@@ -6,10 +6,14 @@
   },
   "changesets": [
     "app-by-product-name",
+    "build-host",
+    "certificate-by-thumbprint",
     "cold-pandas-argue",
     "missing-command-fails",
     "ota-publisher",
     "paginate-listings",
-    "post-install-hook"
+    "post-install-hook",
+    "reuse-profiles",
+    "sync-last-file"
   ]
 }

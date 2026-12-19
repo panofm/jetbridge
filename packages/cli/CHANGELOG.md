@@ -1,5 +1,33 @@
 # jetbridge
 
+## 0.1.0-rc.9
+
+### Patch Changes
+
+- [#20](https://github.com/panofm/jetbridge/pull/20) [`1080dc2`](https://github.com/panofm/jetbridge/commit/1080dc2ab95af58bfc00c5ee0a41eebbbde4e7ae) Thanks [@adamazad](https://github.com/adamazad)! - `install --build-host` copies the last file in its sync list to the build Mac again. macOS's rsync (openrsync) ignores the last line of a rules file that has no final newline, so one file was always left off the host: a generated resource failed the build, and an optional `#include?` xcconfig was silently dropped.
+
+## 0.1.0-rc.8
+
+### Minor Changes
+
+- [#18](https://github.com/panofm/jetbridge/pull/18) [`65ec06f`](https://github.com/panofm/jetbridge/commit/65ec06fff684ad0a22d683a96b06ccde2dff1cc4) Thanks [@adamazad](https://github.com/adamazad)! - `install --device --build-host <ssh-host>` compiles on another Mac and installs from this one. The build Mac compiles with signing off and receives no keys or App Store Connect credentials; this Mac signs the app with its own identity and the variant's profiles. Needs a variant (`--suffix`). `--build-host-ssh-key` (`JETBRIDGE_BUILD_HOST_SSH_KEY`) picks the SSH key. Before it copies anything, it checks the host has Xcode with the iOS platform, 20 GB free and rsync. `JETBRIDGE_BUILD_HOST` sets the host for every run.
+
+## 0.1.0-rc.7
+
+### Patch Changes
+
+- [#16](https://github.com/panofm/jetbridge/pull/16) [`17584ad`](https://github.com/panofm/jetbridge/commit/17584ad1f8fbc97694189b6a87afe1ba9141a1e3) Thanks [@adamazad](https://github.com/adamazad)! - Provisioning now picks the signing certificate whose private key is in this keychain by its SHA-1 thumbprint, not by its name.
+
+  Two Macs of one person each hold a certificate named "Apple Development: <name>". Matching by name could pick the other Mac's certificate, so every profile was created over a certificate this Mac cannot sign with, and the signing cache never hit. The build then reprovisioned on every run.
+
+## 0.1.0-rc.6
+
+### Patch Changes
+
+- [#14](https://github.com/panofm/jetbridge/pull/14) [`314def2`](https://github.com/panofm/jetbridge/commit/314def2e844b3a72567b30e6ab31934cce5b4faa) Thanks [@adamazad](https://github.com/adamazad)! - `link` reuses a variant's provisioning profile instead of recreating it on every build.
+
+  A profile is kept while it is active, not within a week of expiry, and still covers the bundle id, the local certificate and every enabled device. Otherwise it is deleted and recreated as before, so a newly registered phone is still picked up.
+
 ## 0.1.0-rc.5
 
 ### Patch Changes

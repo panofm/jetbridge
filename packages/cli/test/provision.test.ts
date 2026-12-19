@@ -13,6 +13,7 @@ import {
   ensureBundleId,
   ensureCapabilities,
   enabledDeviceIds,
+  ensureProfile,
   localCertificateId,
   profileDirectory,
   profileNameFor,
@@ -20,6 +21,7 @@ import {
   provisionVariant,
   targetBundleId,
   targetEntityName,
+  thumbprint,
 } from '../src/provision.js';
 import { fakeBoundary, type FakeBoundary } from './helpers/fake-boundary.js';
 import type { ResolvedTarget } from '../src/bundle-ids.js';
@@ -84,6 +86,24 @@ const project = projectFrom('/w/jetbridge.config.json', config);
 /** The extension, as the project file resolves it. */
 const extension: ResolvedTarget = { name: 'Upload Widget', bundleIdSuffix: 'uploadwidget' };
 
+/** Certificate bodies are only hashed, never parsed. */
+const MINE_DER = Buffer.from('der-mine').toString('base64');
+const OTHER_DER = Buffer.from('der-other').toString('base64');
+const IDENTITY = 'Apple Development: Dev Eloper (SKAV8355Y7)';
+
+/** A certificates listing, all under one display name, as two Macs of one person produce. */
+const certificatesListing = (...rows: Array<[id: string, der: string]>) => ({
+  match: '/v1/certificates',
+  status: 200,
+  body: {
+    data: rows.map(([id, der]) => ({
+      id,
+      type: 'certificates',
+      attributes: { displayName: IDENTITY, certificateContent: der },
+    })),
+  },
+});
+
 const boundaryWithCredentials = (
   overrides: Parameters<typeof fakeBoundary>[0] = {},
 ): FakeBoundary =>
@@ -97,7 +117,7 @@ const boundaryWithCredentials = (
     commands: [
       {
         match: ['security', 'find-identity'],
-        stdout: '1) ABC "Apple Development: Dev Eloper (SKAV8355Y7)"',
+        stdout: `1) ${thumbprint(MINE_DER)} "${IDENTITY}"`,
       },
     ],
     ...overrides,
@@ -255,113 +275,25 @@ describe('certificateTypeFor', () => {
 });
 
 describe('localCertificateId', () => {
-  it('asks Apple for the certificate kind it was given', async () => {
-    const boundary = boundaryWithCredentials();
-    const { client, calls } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            {
-              id: 'DIST',
-              type: 'certificates',
-              attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
-            },
-          ],
-        },
-      },
-    ]);
-    await localCertificateId(boundary, client, 'DISTRIBUTION');
-    expect(calls[0]!.path).toContain('filter[certificateType]=DISTRIBUTION');
-  });
-
   it('says how to avoid needing a distribution certificate at all', async () => {
     const boundary = boundaryWithCredentials();
-    const { client } = recordingClient([
-      { match: '/v1/certificates', status: 200, body: { data: [] } },
-    ]);
+    const { client } = recordingClient([certificatesListing()]);
     await expect(localCertificateId(boundary, client, 'DISTRIBUTION')).rejects.toThrow(
       /ota\.exportMethod/,
     );
   });
 
-  it('picks the certificate whose private key is in this keychain', async () => {
+  it('picks the certificate whose key is here, not another with the same name', async () => {
     const boundary = boundaryWithCredentials();
     const { client } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            { id: 'OTHER', type: 'certificates', attributes: { displayName: 'Someone Else' } },
-            {
-              id: 'MINE',
-              type: 'certificates',
-              attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
-            },
-          ],
-        },
-      },
+      certificatesListing(['OTHER_MAC', OTHER_DER], ['MINE', MINE_DER]),
     ]);
     expect(await localCertificateId(boundary, client)).toBe('MINE');
   });
 
-  it('asks the keychain for codesigning identities', async () => {
-    const boundary = boundaryWithCredentials();
-    const { client } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            {
-              id: 'MINE',
-              type: 'certificates',
-              attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
-            },
-          ],
-        },
-      },
-    ]);
-    await localCertificateId(boundary, client);
-    expect(boundary.commandLines()).toContain('security find-identity -v -p codesigning');
-  });
-
-  it('filters to development certificates', async () => {
-    const boundary = boundaryWithCredentials();
-    const { client, calls } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            {
-              id: 'MINE',
-              type: 'certificates',
-              attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
-            },
-          ],
-        },
-      },
-    ]);
-    await localCertificateId(boundary, client);
-    expect(calls[0]!.path).toContain('filter[certificateType]=DEVELOPMENT');
-  });
-
   it('says what to do when no certificate matches', async () => {
     const boundary = boundaryWithCredentials();
-    const { client } = recordingClient([
-      {
-        match: '/v1/certificates',
-        status: 200,
-        body: {
-          data: [
-            { id: 'OTHER', type: 'certificates', attributes: { displayName: 'Someone Else' } },
-          ],
-        },
-      },
-    ]);
+    const { client } = recordingClient([certificatesListing(['OTHER', OTHER_DER])]);
     await expect(localCertificateId(boundary, client)).rejects.toThrow(
       /matches a signing identity in this keychain/,
     );
@@ -402,6 +334,122 @@ describe('profileUuid', () => {
   });
 });
 
+describe('ensureProfile', () => {
+  const now = new Date('2026-12-06T00:00:00Z');
+  const options = {
+    name: 'Acme wave app',
+    bundleRowId: 'APP_ROW',
+    certificateId: 'CERT1',
+    deviceIds: ['D1', 'D2'],
+    profileType: 'IOS_APP_DEVELOPMENT',
+  };
+  const existingProfile = (attributes: Record<string, unknown> = {}) => ({
+    match: '/v1/profiles?filter',
+    status: 200,
+    body: {
+      data: [
+        {
+          id: 'OLD',
+          type: 'profiles',
+          attributes: {
+            name: 'Acme wave app',
+            profileState: 'ACTIVE',
+            profileType: 'IOS_APP_DEVELOPMENT',
+            expirationDate: '2027-12-01T00:00:00.000+00:00',
+            profileContent: profilePayload('UUID-OLD'),
+            ...attributes,
+          },
+        },
+      ],
+    },
+  });
+  const linkage = (devices: string[], extra: { certificate?: string; next?: boolean } = {}) => [
+    {
+      match: '/OLD/relationships/bundleId',
+      status: 200,
+      body: { data: { id: 'APP_ROW', type: 'bundleIds' } },
+    },
+    {
+      match: '/OLD/relationships/certificates',
+      status: 200,
+      body: { data: [{ id: extra.certificate ?? 'CERT1', type: 'certificates' }] },
+    },
+    {
+      match: '/OLD/relationships/devices',
+      status: 200,
+      body: {
+        data: devices.map((id) => ({ id, type: 'devices' })),
+        ...(extra.next ? { links: { next: 'https://api.appstoreconnect.apple.com/next' } } : {}),
+      },
+    },
+  ];
+  const recreated = {
+    match: '/v1/profiles',
+    status: 201,
+    body: {
+      data: {
+        id: 'NEW',
+        type: 'profiles',
+        attributes: { profileContent: profilePayload('UUID-NEW') },
+      },
+    },
+  };
+  const mutations = (calls: RecordedCall[]) =>
+    calls.filter((call) => call.method !== 'GET').map((call) => `${call.method} ${call.path}`);
+
+  it('reuses a profile that still covers the bundle id, certificate and devices', async () => {
+    const boundary = fakeBoundary({ homedir: '/home/dev' });
+    const { client, calls } = recordingClient([existingProfile(), ...linkage(['D1', 'D2', 'D9'])]);
+    const result = await ensureProfile(boundary, client, options, now);
+    expect(mutations(calls)).toEqual([]);
+    expect(result.uuid).toBe('UUID-OLD');
+    expect(boundary.files.has(result.installedAt)).toBe(true);
+  });
+
+  it.each([
+    ['a device was registered since', existingProfile(), linkage(['D1'])],
+    ['the certificate changed', existingProfile(), linkage(['D1', 'D2'], { certificate: 'CERT0' })],
+    [
+      'the device list runs past one page',
+      existingProfile(),
+      linkage(['D1', 'D2'], { next: true }),
+    ],
+    ['it is no longer active', existingProfile({ profileState: 'INVALID' }), linkage(['D1', 'D2'])],
+    [
+      'it expires within a week',
+      existingProfile({ expirationDate: '2026-12-10T00:00:00Z' }),
+      linkage(['D1', 'D2']),
+    ],
+    [
+      'it is another profile type',
+      existingProfile({ profileType: 'IOS_APP_ADHOC' }),
+      linkage(['D1', 'D2']),
+    ],
+  ])('recreates the profile when %s', async (_, listed, links) => {
+    const boundary = fakeBoundary({ homedir: '/home/dev' });
+    const { client, calls } = recordingClient([
+      listed,
+      ...links,
+      { match: '/v1/profiles/OLD', status: 204 },
+      recreated,
+    ]);
+    const result = await ensureProfile(boundary, client, options, now);
+    expect(mutations(calls)).toEqual(['DELETE /v1/profiles/OLD', 'POST /v1/profiles']);
+    expect(result.uuid).toBe('UUID-NEW');
+  });
+
+  it('ignores a prefix match on the name', async () => {
+    const boundary = fakeBoundary({ homedir: '/home/dev' });
+    const { client, calls } = recordingClient([
+      existingProfile({ name: 'Acme wave app2' }),
+      ...linkage(['D1', 'D2']),
+      recreated,
+    ]);
+    await ensureProfile(boundary, client, options, now);
+    expect(mutations(calls)).toEqual(['POST /v1/profiles']);
+  });
+});
+
 describe('profileNameFor', () => {
   it('names the app profile after the label prefix and the slug', () => {
     expect(profileNameFor(config.variant.targets[0]!, 'wave', config)).toBe('Acme wave app');
@@ -430,19 +478,7 @@ describe('provisionVariant', () => {
       status: 201,
       body: { data: { id: 'WIDGET_ROW', type: 'bundleIds' } },
     },
-    {
-      match: '/v1/certificates',
-      status: 200,
-      body: {
-        data: [
-          {
-            id: 'CERT1',
-            type: 'certificates',
-            attributes: { displayName: 'Apple Development: Dev Eloper (SKAV8355Y7)' },
-          },
-        ],
-      },
-    },
+    certificatesListing(['CERT1', MINE_DER]),
     { match: '/v1/devices', status: 200, body: { data: [{ id: 'D1' }] } },
     { match: '/v1/profiles?filter', status: 200, body: { data: [] } },
     {

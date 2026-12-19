@@ -61,18 +61,33 @@ export function authArgs(boundary: Boundary, config: Config): string[] {
 }
 
 export function buildArgs(boundary: Boundary, project: Project, request: BuildRequest): string[] {
-  const { config } = project;
+  return [
+    ...buildBase(project, request, project.xcodebuildTarget(), request.derivedDataPath),
+    ...signSettings(request.suffix, request.profiles, resolveTargets(boundary, project)),
+    '-allowProvisioningUpdates',
+    ...authArgs(boundary, project.config),
+    ...(request.verbose ? [] : ['-quiet']),
+  ];
+}
+
+/** Everything but signing: shared by the local build and the one on a build host. */
+export function buildBase(
+  project: Project,
+  request: BuildRequest,
+  target: string[],
+  derivedDataPath: string,
+): string[] {
   return [
     'build',
-    ...project.xcodebuildTarget(),
+    ...target,
     '-scheme',
-    config.project.scheme,
+    project.config.project.scheme,
     '-configuration',
     request.configuration,
     '-destination',
     request.destination,
     '-derivedDataPath',
-    request.derivedDataPath,
+    derivedDataPath,
     `CURRENT_PROJECT_VERSION=${request.buildNumber}`,
     // No separate dSYM on the inner loop. Generating one for every target adds
     // seconds to each incremental install, for a debug artifact a dev build
@@ -80,10 +95,6 @@ export function buildArgs(boundary: Boundary, project: Project, request: BuildRe
     ...(request.withDsym ? [] : ['DEBUG_INFORMATION_FORMAT=dwarf']),
     ...(request.gitSha ? [`JETBRIDGE_GIT_SHA=${request.gitSha}`] : []),
     ...variantSettings(request.suffix, request.displayName),
-    ...signSettings(request.suffix, request.profiles, resolveTargets(boundary, project)),
-    '-allowProvisioningUpdates',
-    ...authArgs(boundary, config),
-    ...(request.verbose ? [] : ['-quiet']),
   ];
 }
 

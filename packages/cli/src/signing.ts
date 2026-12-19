@@ -2,17 +2,23 @@
  * Signing: the build settings that point a variant build at its profiles, and
  * the on-disk cache that lets a repeat install skip provisioning entirely.
  */
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { Boundary } from './boundary.js';
 import type { ResolvedTarget } from './bundle-ids.js';
 import { resolveTargets } from './bundle-ids.js';
 import type { Project } from './project.js';
-import { profileDirectory, profileNameFor } from './provision.js';
+import {
+  localSigningThumbprints,
+  profileDirectory,
+  profileNameFor,
+  thumbprint,
+} from './provision.js';
 
 export interface SigningProfiles {
   /** Target name → provisioning profile name. */
   byTarget: Record<string, string>;
+  /** Target name → the installed profile file, when known; signing outside Xcode embeds it. */
+  files?: Record<string, string>;
 }
 
 /** `JETBRIDGE_PROFILE_APP` for the app, `JETBRIDGE_PROFILE_UPLOADWIDGET` for an extension. */
@@ -45,7 +51,7 @@ export function variantSettings(suffix: string, displayName: string): string[] {
   ];
 }
 
-interface ParsedProfile {
+export interface ParsedProfile {
   name: string;
   expiresMs: number;
   devices: Set<string>;
@@ -69,23 +75,25 @@ export function parseProfilePlist(xml: string): ParsedProfile | null {
     xml,
   )?.[1];
   for (const match of (certificateBlock ?? '').matchAll(/<data>([\s\S]*?)<\/data>/g)) {
-    const der = Buffer.from(match[1]!.replace(/\s+/g, ''), 'base64');
-    certificateSha1.add(createHash('sha1').update(der).digest('hex').toUpperCase());
+    certificateSha1.add(thumbprint(match[1]!));
   }
   return { name, expiresMs: Date.parse(expires), devices, certificateSha1 };
 }
 
-/** SHA-1 thumbprints of every codesigning identity whose key is in this keychain. */
-export function localSigningThumbprints(boundary: Boundary): Set<string> {
-  const output = boundary.exec.runSync('security', [
-    'find-identity',
-    '-v',
-    '-p',
-    'codesigning',
-  ]).stdout;
-  const thumbprints = new Set<string>();
-  for (const match of output.matchAll(/\b([0-9A-F]{40})\b/g)) thumbprints.add(match[1]!);
-  return thumbprints;
+/** Every readable profile Xcode has installed, with where it lives. */
+export function* installedProfiles(
+  boundary: Boundary,
+): Generator<{ path: string; profile: ParsedProfile }> {
+  const directory = profileDirectory(boundary);
+  if (!boundary.fs.exists(directory)) return;
+  for (const file of boundary.fs.readdir(directory)) {
+    if (!file.endsWith('.mobileprovision')) continue;
+    const path = join(directory, file);
+    const decoded = boundary.exec.runSync('security', ['cms', '-D', '-i', path]);
+    if (!decoded.ok) continue;
+    const profile = parseProfilePlist(decoded.stdout);
+    if (profile) yield { path, profile };
+  }
 }
 
 /** A profile within this long of expiry is treated as already expired. */
@@ -114,8 +122,7 @@ export function cachedSigning(
 ): SigningProfiles | null {
   try {
     const config = project.config;
-    const directory = profileDirectory(boundary);
-    if (!boundary.fs.exists(directory)) return null;
+    if (!boundary.fs.exists(profileDirectory(boundary))) return null;
     const identities = localSigningThumbprints(boundary);
     if (identities.size === 0) return null;
 
@@ -129,14 +136,9 @@ export function cachedSigning(
     if (options.deviceUdids.length === 0 || options.deviceUdids.some((udid) => !udid)) return null;
 
     const found: Record<string, string> = {};
-    for (const file of boundary.fs.readdir(directory)) {
-      if (!file.endsWith('.mobileprovision')) continue;
+    const files: Record<string, string> = {};
+    for (const { path, profile: parsed } of installedProfiles(boundary)) {
       if (Object.keys(found).length === wanted.size) break;
-
-      const decoded = boundary.exec.runSync('security', ['cms', '-D', '-i', join(directory, file)]);
-      if (!decoded.ok) continue;
-      const parsed = parseProfilePlist(decoded.stdout);
-      if (!parsed) continue;
 
       const targetName = wanted.get(parsed.name);
       if (!targetName) continue;
@@ -146,9 +148,10 @@ export function cachedSigning(
       if (![...parsed.certificateSha1].some((sha) => identities.has(sha))) continue;
 
       found[targetName] = parsed.name;
+      files[targetName] = path;
     }
 
-    return Object.keys(found).length === wanted.size ? { byTarget: found } : null;
+    return Object.keys(found).length === wanted.size ? { byTarget: found, files } : null;
   } catch {
     return null;
   }
