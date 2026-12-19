@@ -36,6 +36,9 @@ npx jetbridge link                 # upload, and print a link anyone can install
 | `jetbridge bundles provision` | refresh profiles without building                 | yes                     |
 | `jetbridge bundles rm <slug>` | remove named variants                             | yes                     |
 | `jetbridge bundles prune`     | remove variants whose git branch is gone          | yes                     |
+| `jetbridge apps ls`           | variant apps installed on your paired devices     | no                      |
+| `jetbridge apps rm <slug>`    | uninstall named variants from your devices        | no                      |
+| `jetbridge apps prune`        | uninstall variants whose branch is gone (`--all`) | no                      |
 | `jetbridge reindex`           | rebuild the build index page from the bucket      | no                      |
 
 The destination is a flag, not a separate command: `--device` means the cable, and `--device "Dev's iPhone"` means that one phone. Same for `--simulator`.
@@ -53,7 +56,7 @@ To compile on another Mac and install from this one:
 
 Before it copies files, jetbridge checks the build Mac for ssh access, Xcode, the iOS platform, free space and rsync, and stops with the reason. The build Mac compiles with signing off and gets no keys or credentials. This Mac signs and installs.
 
-Deleting anything is a dry run by default — `bundles rm` and `bundles prune` print the plan and stop until you pass `-y`. Apple restores nothing.
+Deleting anything is a dry run by default — `bundles rm`, `bundles prune`, `apps rm` and `apps prune` print the plan and stop until you pass `-y`. Apple restores nothing, and an uninstalled app takes its data with it.
 
 ## Variants
 
@@ -68,6 +71,8 @@ jetbridge install --device --suffix
 ```
 
 Every variant registers a bundle id and a profile with Apple, permanently. `jetbridge bundles prune` clears out the ones whose branch has since been merged or deleted.
+
+Each variant is also its own app on the phone, and iOS removes apps one confirmation at a time. `jetbridge apps prune` uninstalls the stale ones from every paired device at once; `apps prune --all` removes every variant and keeps the plain build.
 
 ## Configuration
 

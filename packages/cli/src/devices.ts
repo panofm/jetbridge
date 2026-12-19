@@ -23,6 +23,8 @@ export interface DevicectlDevice {
     productType?: string;
     /** The Apple UDID a provisioning profile lists — NOT `identifier`. */
     udid?: string;
+    /** `physical` or `simulated`. */
+    reality?: string;
   };
   connectionProperties?: {
     /** `wired` (cable) or `localNetwork` (Wi-Fi). Absent when unreachable. */
