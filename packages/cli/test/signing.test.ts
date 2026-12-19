@@ -73,11 +73,11 @@ describe('signSettings', () => {
   };
 
   it('is empty without a variant, leaving the project on automatic signing', () => {
-    expect(signSettings(false, profiles, resolvedTargets)).toEqual([]);
+    expect(signSettings('', profiles, resolvedTargets)).toEqual([]);
   });
 
   it('switches to manual signing and names one profile per configured target', () => {
-    expect(signSettings(true, profiles, resolvedTargets)).toEqual([
+    expect(signSettings('wave', profiles, resolvedTargets)).toEqual([
       'JETBRIDGE_SIGN_STYLE=Manual',
       'JETBRIDGE_PROFILE_APP=Acme wave app',
       'JETBRIDGE_PROFILE_UPLOADWIDGET=Acme wave uploadwidget',
@@ -85,7 +85,7 @@ describe('signSettings', () => {
   });
 
   it('skips a target with no profile, but still switches to manual', () => {
-    expect(signSettings(true, { byTarget: { Acme: 'Acme wave app' } }, resolvedTargets)).toEqual([
+    expect(signSettings('wave', { byTarget: { Acme: 'Acme wave app' } }, resolvedTargets)).toEqual([
       'JETBRIDGE_SIGN_STYLE=Manual',
       'JETBRIDGE_PROFILE_APP=Acme wave app',
     ]);

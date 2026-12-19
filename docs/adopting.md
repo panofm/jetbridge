@@ -113,42 +113,18 @@ jetbridge passes build settings on the `xcodebuild` command line. Your project d
 
 These names are fixed. Your project consumes them as they are — there is nothing to configure.
 
-| Setting                       | Value jetbridge passes                         | What your project does with it        |
-| ----------------------------- | ---------------------------------------------- | ------------------------------------- |
-| `JETBRIDGE_SUFFIX`            | `.wave` — only for a variant                   | append to `PRODUCT_BUNDLE_IDENTIFIER` |
-| `JETBRIDGE_DISPLAY_NAME`      | `Acme Wave`                                    | `INFOPLIST_KEY_CFBundleDisplayName`   |
-| `JETBRIDGE_SIGN_STYLE`        | `Manual` — for a variant or an App Store build | `CODE_SIGN_STYLE`                     |
-| `JETBRIDGE_GIT_SHA`           | `abc1234` — when there is one                  | whatever you stamp it into            |
-| `JETBRIDGE_PROFILE_APP`       | the generated profile name                     | `PROVISIONING_PROFILE_SPECIFIER`      |
-| `JETBRIDGE_PROFILE_<SEGMENT>` | one per extension                              | the same, on that extension's target  |
-| `JETBRIDGE_SIGN_IDENTITY`     | a SHA-1 — only for an App Store build          | `CODE_SIGN_IDENTITY`                  |
+| Setting                       | Value jetbridge passes        | What your project does with it        |
+| ----------------------------- | ----------------------------- | ------------------------------------- |
+| `JETBRIDGE_SUFFIX`            | `.wave` — only for a variant  | append to `PRODUCT_BUNDLE_IDENTIFIER` |
+| `JETBRIDGE_DISPLAY_NAME`      | `Acme Wave`                   | `INFOPLIST_KEY_CFBundleDisplayName`   |
+| `JETBRIDGE_SIGN_STYLE`        | `Manual` — only for a variant | `CODE_SIGN_STYLE`                     |
+| `JETBRIDGE_GIT_SHA`           | `abc1234` — when there is one | whatever you stamp it into            |
+| `JETBRIDGE_PROFILE_APP`       | the generated profile name    | `PROVISIONING_PROFILE_SPECIFIER`      |
+| `JETBRIDGE_PROFILE_<SEGMENT>` | one per extension             | the same, on that extension's target  |
 
 The profile setting name is built from the extension's own bundle-id segment, uppercased: a target whose id is `io.acme.app.dev.uploadwidget` gets `JETBRIDGE_PROFILE_UPLOADWIDGET`. The app itself, which owns the base id, gets `JETBRIDGE_PROFILE_APP`.
 
-### App Store builds
-
-With `ota.exportMethod` set to `app-store`, `link` archives the configuration's own bundle ids, with no suffix and no display name. Before the archive it makes an App Store profile for each target in `variant.targets`, over the distribution certificate in this keychain. It passes `JETBRIDGE_SIGN_STYLE=Manual`, a `JETBRIDGE_PROFILE_<SEGMENT>` for each target, and `JETBRIDGE_SIGN_IDENTITY` (that certificate's SHA-1).
-
-A configuration that reads all three signs the archive with those profiles, and needs nothing else from Apple. Give `JETBRIDGE_SIGN_IDENTITY` the default `Apple Development`, so automatic signing and the Xcode GUI keep working. A configuration that reads none of them signs the archive with its own settings, and jetbridge does not let xcodebuild create profiles or certificates for it.
-
-Put `CODE_SIGN_IDENTITY` on each target, not only on the project. XcodeGen's application preset sets `CODE_SIGN_IDENTITY` on the target, which overrides the project's value.
-
-```yaml
-settings:
-  base:
-    JETBRIDGE_SIGN_STYLE: Automatic
-    JETBRIDGE_SIGN_IDENTITY: Apple Development
-targets:
-  Acme:
-    settings:
-      base:
-        CODE_SIGN_STYLE: $(JETBRIDGE_SIGN_STYLE)
-        CODE_SIGN_IDENTITY: $(JETBRIDGE_SIGN_IDENTITY)
-        JETBRIDGE_PROFILE_APP: ''
-        PROVISIONING_PROFILE_SPECIFIER: $(JETBRIDGE_PROFILE_APP)
-```
-
-The export always signs manually, with an App Store profile for every bundle the archive holds.
+An App Store build (`ota.exportMethod: "app-store"`) needs none of this wiring. jetbridge sets `CODE_SIGN_STYLE`, `CODE_SIGN_IDENTITY` and `PROVISIONING_PROFILE_SPECIFIER` itself, scoped to each app and extension target whose bundle id `project.pbxproj` spells out for the archive configuration. Every other target, Swift packages included, keeps its own values.
 
 ## Hooks
 

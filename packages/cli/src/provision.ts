@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import {
+  ASC_BASE,
   asArray,
   connect,
   describeAscError,
@@ -61,19 +62,39 @@ function rowsOr(
   return asArray(result.body.data);
 }
 
+/**
+ * The rows whose `attribute` is exactly `value`, across every page. Apple's
+ * filters match by prefix, so an app's own id also returns each extension's and
+ * variant's, and the exact row can sit past the first page. Null on a 404.
+ */
+async function exactRows(
+  client: AscClient,
+  path: string,
+  attribute: string,
+  value: string,
+  what: string,
+): Promise<AscResource[] | null> {
+  const rows: AscResource[] = [];
+  let next: string | undefined = path;
+  for (let page = 0; next && page < 20; page += 1) {
+    const result: AscResponse<AscDocument> = await client.request<AscDocument>('GET', next);
+    if (page === 0 && result.status === 404) return null;
+    rows.push(...rowsOr(result, what, 200).filter((row) => row.attributes[attribute] === value));
+    next = result.body.links?.next?.replace(ASC_BASE, '');
+  }
+  return rows;
+}
+
 /** The row id of a registered bundle id, or null when Apple has none. */
 export async function findBundleId(client: AscClient, identifier: string): Promise<string | null> {
-  const existing = await client.request<AscDocument>(
-    'GET',
-    `/v1/bundleIds?filter[identifier]=${encodeURIComponent(identifier)}&limit=5`,
+  const rows = await exactRows(
+    client,
+    `/v1/bundleIds?filter[identifier]=${encodeURIComponent(identifier)}&limit=200`,
+    'identifier',
+    identifier,
+    `look up the bundle id ${identifier}`,
   );
-  if (existing.status === 404) return null;
-  // Apple's filter matches by prefix, so an exact comparison is required —
-  // otherwise `…dev.wave` matches when only `…dev.wavelength` exists.
-  const match = rowsOr(existing, `look up the bundle id ${identifier}`, 200).find(
-    (row) => row.attributes.identifier === identifier,
-  );
-  return match?.id ?? null;
+  return rows?.[0]?.id ?? null;
 }
 
 /** Register the bundle id if it is not there already, and return its row id. */
@@ -264,6 +285,7 @@ export async function profileStillValid(
   if (!bundle?.includes(options.bundleRowId)) return false;
   const certificates = await linkedIds(client, `${base}/certificates?limit=200`);
   if (!certificates?.includes(options.certificateId)) return false;
+  if (options.deviceIds.length === 0) return true;
   const devices = await linkedIds(client, `${base}/devices?limit=200`);
   return devices !== null && options.deviceIds.every((id) => devices.includes(id));
 }
@@ -285,15 +307,14 @@ export async function ensureProfile(
   options: ProfileOptions,
   now = new Date(),
 ): Promise<{ uuid: string; installedAt: string }> {
-  const existing = await client.request<AscDocument>(
-    'GET',
-    `/v1/profiles?filter[name]=${encodeURIComponent(options.name)}&limit=5`,
-  );
-  // Apple's name filter matches by prefix, like the bundle id filter.
   const named =
-    existing.status === 200
-      ? asArray(existing.body.data).filter((row) => row.attributes.name === options.name)
-      : [];
+    (await exactRows(
+      client,
+      `/v1/profiles?filter[name]=${encodeURIComponent(options.name)}&limit=200`,
+      'name',
+      options.name,
+      `look up the profile "${options.name}"`,
+    )) ?? [];
   for (const row of named) {
     if (await profileStillValid(client, row, options, now)) {
       boundary.log.step(`reusing profile ${options.name}`);

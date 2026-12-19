@@ -8,8 +8,9 @@ import { describe, expect, it } from 'vitest';
 import {
   appStoreExportMethod,
   appStoreProfileName,
-  configuredBundleIds,
   parseXcodeVersion,
+  projectBundleIds,
+  signingKey,
 } from '../src/app-store.js';
 import type { CommandResult, RunOptions } from '../src/boundary.js';
 import { groupVariants } from '../src/bundles.js';
@@ -35,6 +36,7 @@ const WORK = '/home/dev/Library/Caches/jetbridge/.scratch/default/ota';
 const ARCHIVE = `${WORK}/Acme.xcarchive`;
 const APP = `${ARCHIVE}/Products/Applications/Acme.app`;
 const WIDGET = `${APP}/PlugIns/Upload Widget.appex`;
+const WATCH = `${APP}/Watch/Acme Watch.app`;
 
 const config = testConfig({
   variant: { displayName: 'Acme Dev', targets: [{ name: 'Acme' }, { name: 'Upload Widget' }] },
@@ -128,6 +130,7 @@ const commandStubs: StubbedCommand[] = [
 
 /** What the .ipa reports. The default is what a correct export holds. */
 interface Shipped {
+  appBuild?: string;
   widgetVersion?: string;
   widgetBuild?: string;
 }
@@ -137,7 +140,7 @@ interface Shipped {
  * leave behind, so the steps after them read real input.
  */
 function releaseBoundary(
-  options: { requests?: StubbedRequest[]; shipped?: Shipped } = {},
+  options: { requests?: StubbedRequest[]; shipped?: Shipped; watch?: boolean } = {},
 ): FakeBoundary {
   const boundary = fakeBoundary({
     homedir: '/home/dev',
@@ -160,6 +163,9 @@ function releaseBoundary(
       // A plist that spells its versions out, so the build settings never reach it.
       boundary.fs.write(`${WIDGET}/Info.plist`, bundle('io.acme.app.uploadwidget', '1.0', '7'));
       boundary.fs.write(`${APP}/Frameworks/Kit.framework/Info.plist`, bundle('io.kit', '9.9', '1'));
+      if (options.watch) {
+        boundary.fs.write(`${WATCH}/Info.plist`, bundle('io.acme.app.watch', '1.4.0', '42'));
+      }
     }
     if (command === 'xcodebuild' && args[0] === '-exportArchive') {
       boundary.fs.write(`${argAfter(args, '-exportPath')}/Acme.ipa`, 'ipa-bytes');
@@ -169,7 +175,7 @@ function releaseBoundary(
       const shipped = options.shipped ?? {};
       boundary.fs.write(
         `${into}/Payload/Acme.app/Info.plist`,
-        bundle('io.acme.app', '1.4.0', '42'),
+        bundle('io.acme.app', '1.4.0', shipped.appBuild ?? '42'),
       );
       boundary.fs.write(
         `${into}/Payload/Acme.app/PlugIns/Upload Widget.appex/Info.plist`,
@@ -217,24 +223,23 @@ describe('the Xcode an App Store export is named for', () => {
 });
 
 describe('the bundle ids an App Store build signs', () => {
-  it("reads each configured target's id from the archive configuration", () => {
+  it('reads every app and extension id from the archive configuration, whatever the config lists', () => {
+    const bare = projectFrom('/w/jetbridge.config.json', testConfig());
     const boundary = fakeBoundary({ files: PROJECT_FILES });
-    expect(
-      configuredBundleIds(boundary, project, 'Release').map((entry) => [
-        entry.target.name,
-        entry.bundleId,
-      ]),
-    ).toEqual([
-      ['Acme', 'io.acme.app'],
-      ['Upload Widget', 'io.acme.app.uploadwidget'],
+    expect(projectBundleIds(boundary, bare, 'Release')).toEqual([
+      'io.acme.app',
+      'io.acme.app.uploadwidget',
+    ]);
+    expect(projectBundleIds(boundary, bare, 'Debug')).toEqual([
+      'io.acme.app.dev',
+      'io.acme.app.dev.uploadwidget',
     ]);
   });
 
-  it('leaves the archive to name them when no target is configured', () => {
-    const bare = projectFrom('/w/jetbridge.config.json', testConfig());
-    expect(configuredBundleIds(fakeBoundary({ files: PROJECT_FILES }), bare, 'Release')).toEqual(
-      [],
-    );
+  it("keys each id the way Xcode's c99extidentifier does", () => {
+    // What xcodebuild 27 printed for these two.
+    expect(signingKey('io.acme-app.9x')).toBe('io_acme_app_9x');
+    expect(signingKey('9io.acme')).toBe('_io_acme');
   });
 
   it('names its profiles so that bundles prune never takes one for a variant', () => {
@@ -294,12 +299,20 @@ describe('an App Store link', () => {
         'Release',
         'CURRENT_PROJECT_VERSION=42',
         'MARKETING_VERSION=1.4.0',
-        'JETBRIDGE_SIGN_STYLE=Manual',
-        'JETBRIDGE_PROFILE_APP=App Store io.acme.app',
-        'JETBRIDGE_PROFILE_UPLOADWIDGET=App Store io.acme.app.uploadwidget',
-        `JETBRIDGE_SIGN_IDENTITY=${DIST_SHA1}`,
+        'JETBRIDGE_STORE_STYLE_io_acme_app=Manual',
+        `JETBRIDGE_STORE_IDENTITY_io_acme_app=${DIST_SHA1}`,
+        'JETBRIDGE_STORE_PROFILE_io_acme_app=UUID-1',
+        'JETBRIDGE_STORE_STYLE_io_acme_app_uploadwidget=Manual',
+        `JETBRIDGE_STORE_IDENTITY_io_acme_app_uploadwidget=${DIST_SHA1}`,
+        'JETBRIDGE_STORE_PROFILE_io_acme_app_uploadwidget=UUID-1',
+        'CODE_SIGN_STYLE=$(JETBRIDGE_STORE_STYLE_$(PRODUCT_BUNDLE_IDENTIFIER:c99extidentifier):default=$(inherited))',
+        'CODE_SIGN_IDENTITY=$(JETBRIDGE_STORE_IDENTITY_$(PRODUCT_BUNDLE_IDENTIFIER:c99extidentifier):default=$(inherited))',
+        'PROVISIONING_PROFILE_SPECIFIER=$(JETBRIDGE_STORE_PROFILE_$(PRODUCT_BUNDLE_IDENTIFIER:c99extidentifier):default=$(inherited))',
       ]),
     );
+    // Unscoped, these reach every Swift package target.
+    expect(archive.filter((arg) => /^(CODE_SIGN_\w+|PROVISIONING_\w+)=[^$]/.test(arg))).toEqual([]);
+    expect(archive.some((arg) => /^JETBRIDGE_(SIGN_STYLE|PROFILE_)/.test(arg))).toBe(false);
     for (const args of [archive, xcodebuild(boundary, '-exportArchive')]) {
       expect(args).not.toContain('-allowProvisioningUpdates');
       expect(args).not.toContain('-authenticationKeyPath');
@@ -381,7 +394,7 @@ describe('an App Store link', () => {
     expect(xcodebuild(boundary, 'archive')).toEqual([]);
   });
 
-  it('names a bundle id Apple does not have, instead of registering it', async () => {
+  it('names an archived bundle id Apple does not have, instead of registering it', async () => {
     const boundary = releaseBoundary({
       requests: appleStubs([
         { method: 'GET', url: 'filter[identifier]=io.acme.app.uploadwidget&', body: { data: [] } },
@@ -390,6 +403,11 @@ describe('an App Store link', () => {
     await expect(release(boundary)).rejects.toThrow(
       /io\.acme\.app\.uploadwidget is not registered with Apple/,
     );
+    // Before the archive it is only skipped: a target outside the scheme may never ship.
+    expect(xcodebuild(boundary, 'archive').some((arg) => arg.includes('uploadwidget='))).toBe(
+      false,
+    );
+    expect(xcodebuild(boundary, '-exportArchive')).toEqual([]);
     expect(
       appleRequests(boundary).some(
         (request) => request.method === 'POST' && request.url.includes('/v1/bundleIds'),
@@ -397,22 +415,35 @@ describe('an App Store link', () => {
     ).toBe(false);
   });
 
-  it('signs every bundle the archive holds when the config lists no targets', async () => {
-    const bare = projectFrom(
-      '/w/jetbridge.config.json',
-      testConfig({
-        ota: { exportMethod: 'app-store', publisher: { url: PUBLISHER, token: '${FIGURA_TOKEN}' } },
-      }),
-    );
-    const boundary = releaseBoundary();
-    await otaInstall(boundary, bare, { suffix: '', displayName: 'Acme Dev', buildNumber: '42' });
+  it('exports a bundle the project file does not name with a profile made after the archive', async () => {
+    const boundary = releaseBoundary({
+      watch: true,
+      requests: appleStubs([
+        {
+          method: 'GET',
+          url: 'filter[identifier]=io.acme.app.watch&',
+          body: { data: [{ id: 'WATCH_ROW', attributes: { identifier: 'io.acme.app.watch' } }] },
+        },
+      ]),
+    });
+    await release(boundary);
 
-    const archive = xcodebuild(boundary, 'archive');
-    expect(archive.filter((arg) => /^JETBRIDGE_(SIGN|PROFILE)/.test(arg))).toEqual([]);
-    expect(archive).not.toContain('-allowProvisioningUpdates');
-    const options = boundary.fs.read(`${WORK}/exportOptions.plist`);
-    expect(options).toContain('<key>io.acme.app</key>');
-    expect(options).toContain('<key>io.acme.app.uploadwidget</key>');
+    expect(xcodebuild(boundary, 'archive').some((arg) => arg.includes('watch'))).toBe(false);
+    expect(boundary.fs.read(`${WORK}/exportOptions.plist`)).toContain(
+      '<key>io.acme.app.watch</key>',
+    );
+  });
+
+  it('stamps the build number it chose when none was given', async () => {
+    const built = String(1_760_000_000);
+    const boundary = releaseBoundary({ shipped: { appBuild: built, widgetBuild: built } });
+    await release(boundary, { buildNumber: undefined });
+
+    expect(xcodebuild(boundary, 'archive')).toContain(`CURRENT_PROJECT_VERSION=${built}`);
+    const stamped = boundary.calls
+      .filter((call) => call.command === 'plutil' && call.args[1] === 'CFBundleVersion')
+      .map((call) => call.args.slice(3).join(' '));
+    expect(stamped).toEqual([`${built} ${APP}/Info.plist`, `${built} ${WIDGET}/Info.plist`]);
   });
 
   it('is never a variant', async () => {

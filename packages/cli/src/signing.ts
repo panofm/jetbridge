@@ -29,12 +29,12 @@ export function profileSettingName(target: ResolvedTarget): string {
 
 /** Build settings that put the build on manual signing against our profiles. */
 export function signSettings(
-  manual: boolean,
+  suffix: string,
   profiles: SigningProfiles,
   targets: ResolvedTarget[],
 ): string[] {
-  // A plain dev build keeps the project's own automatic signing, untouched.
-  if (!manual) return [];
+  // No variant means the project's own automatic signing, untouched.
+  if (!suffix) return [];
   const settings = ['JETBRIDGE_SIGN_STYLE=Manual'];
   for (const target of targets) {
     const profile = profiles.byTarget[target.name];

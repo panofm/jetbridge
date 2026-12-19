@@ -8,7 +8,6 @@
  */
 import { connect, type AscClient } from './asc.js';
 import type { Boundary } from './boundary.js';
-import { resolveTargets, type ResolvedTarget } from './bundle-ids.js';
 import { expandSettingRefs } from './detect.js';
 import { fail, type Project } from './project.js';
 import {
@@ -45,28 +44,58 @@ export async function installedXcode(boundary: Boundary): Promise<[number, numbe
   return result.ok ? parseXcodeVersion(result.stdout) : null;
 }
 
+const SIGNED_PRODUCT =
+  /^com\.apple\.product-type\.(application|app-extension|extensionkit-extension|watchkit2-extension)/;
+
 /**
- * Each configured target's bundle id in `configuration`, where the project file
- * spells it out. A target whose id comes from an xcconfig or another setting is
- * left out here and picked up from the archive instead.
+ * The bundle id of every app and extension target in `configuration`, where the
+ * project file spells it out. An id set only in an xcconfig is not seen here;
+ * that target archives with its own signing.
  */
-export function configuredBundleIds(
+export function projectBundleIds(
   boundary: Boundary,
   project: Project,
   configuration: string,
-): Array<{ target: ResolvedTarget; bundleId: string }> {
-  if (project.config.variant.targets.length === 0) return [];
+): string[] {
   const facts = projectFacts(boundary, project);
   if (!facts) return [];
-  const found: Array<{ target: ResolvedTarget; bundleId: string }> = [];
-  for (const target of resolveTargets(boundary, project)) {
-    const settings = facts.targets.find((t) => t.name === target.name)?.settings[configuration];
-    const raw = settings?.PRODUCT_BUNDLE_IDENTIFIER;
+  const found = new Set<string>();
+  for (const target of facts.targets) {
+    if (!SIGNED_PRODUCT.test(target.productType ?? '')) continue;
+    const settings: Record<string, string> = {
+      ...facts.projectSettings[configuration],
+      ...target.settings[configuration],
+      JETBRIDGE_SUFFIX: '',
+    };
+    const raw = settings.PRODUCT_BUNDLE_IDENTIFIER;
     if (!raw) continue;
-    const bundleId = expandSettingRefs(raw, { ...settings, JETBRIDGE_SUFFIX: '' });
-    if (!bundleId.includes('$(') && !bundleId.includes('${')) found.push({ target, bundleId });
+    const bundleId = expandSettingRefs(raw, settings);
+    if (/^[A-Za-z0-9.-]+$/.test(bundleId)) found.add(bundleId);
   }
-  return found;
+  return [...found];
+}
+
+/** Xcode's `:c99extidentifier` of a bundle id: `io.acme-app` → `io_acme_app`. */
+export const signingKey = (bundleId: string): string =>
+  bundleId.replace(/[^A-Za-z0-9_]/g, '_').replace(/^[0-9]/, '_');
+
+/**
+ * Archive settings that sign each provisioned bundle with its App Store profile
+ * and leave every other target, Swift packages included, at its own values.
+ */
+export function appStoreArchiveSettings(profiles: AppStoreProfile[], identity: string): string[] {
+  const scoped = (setting: string, prefix: string): string =>
+    `${setting}=$(${prefix}_$(PRODUCT_BUNDLE_IDENTIFIER:c99extidentifier):default=$(inherited))`;
+  return [
+    ...profiles.flatMap(({ bundleId, uuid }) => [
+      `JETBRIDGE_STORE_STYLE_${signingKey(bundleId)}=Manual`,
+      `JETBRIDGE_STORE_IDENTITY_${signingKey(bundleId)}=${identity}`,
+      `JETBRIDGE_STORE_PROFILE_${signingKey(bundleId)}=${uuid}`,
+    ]),
+    scoped('CODE_SIGN_STYLE', 'JETBRIDGE_STORE_STYLE'),
+    scoped('CODE_SIGN_IDENTITY', 'JETBRIDGE_STORE_IDENTITY'),
+    scoped('PROVISIONING_PROFILE_SPECIFIER', 'JETBRIDGE_STORE_PROFILE'),
+  ];
 }
 
 export interface AppStoreProfile {
@@ -92,11 +121,15 @@ export async function appStoreSigning(
   return { client, certificate, profiles: new Map() };
 }
 
-/** An App Store profile for each bundle id, reusing a matching one. */
+/**
+ * An App Store profile for each bundle id, reusing a matching one. With
+ * `skipUnregistered`, an id Apple does not know is left out instead of failing.
+ */
 export async function provisionAppStore(
   boundary: Boundary,
   signing: AppStoreSigning,
   bundleIds: string[],
+  options: { skipUnregistered?: boolean } = {},
 ): Promise<AppStoreProfile[]> {
   const profiles: AppStoreProfile[] = [];
   for (const bundleId of bundleIds) {
@@ -104,6 +137,7 @@ export async function provisionAppStore(
     if (!profile) {
       const rowId = await findBundleId(signing.client, bundleId);
       if (!rowId) {
+        if (options.skipUnregistered) continue;
         fail(
           `${bundleId} is not registered with Apple, so no App Store profile can sign it.\n` +
             '  Register it under Identifiers on developer.apple.com, then re-run.',
@@ -135,10 +169,9 @@ export function appStoreArchiveHint(output: string): string {
     return '';
   }
   return (
-    '\n\n  An App Store archive signs with the profiles jetbridge made only where the archive' +
-    '\n  configuration reads JETBRIDGE_SIGN_STYLE, JETBRIDGE_PROFILE_<TARGET> and' +
-    '\n  JETBRIDGE_SIGN_IDENTITY (see docs/adopting.md). Otherwise it signs with the' +
-    "\n  project's own settings, and jetbridge does not let xcodebuild create profiles or" +
-    '\n  certificates for it.'
+    '\n\n  jetbridge signs an App Store archive with its own profiles only for app and extension' +
+    '\n  targets whose bundle id project.pbxproj spells out and Apple has registered. Any' +
+    "\n  other target signs with the project's own settings, and xcodebuild may not create" +
+    '\n  profiles or certificates for it.'
   );
 }
