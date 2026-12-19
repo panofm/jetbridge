@@ -128,6 +128,7 @@ describe('publishing through a server', () => {
         ipaSizeBytes: 9,
         commitSha: 'ab12cd3'.padEnd(40, '0'),
         repository: 'github.com/acme/app',
+        method: 'development',
       },
       icon: true,
     });
@@ -193,6 +194,66 @@ describe('publishing through a server', () => {
   it('has no bucket index to rebuild', async () => {
     const message = await failure(() => reindex(boundaryWith([]), project));
     expect(message).toContain('ota.publisher');
+  });
+});
+
+describe('publishing an App Store build', () => {
+  const appStore = testConfig({
+    project: { appIcon: 'assets/icon.png' },
+    ota: { exportMethod: 'app-store', publisher: { url: PUBLISHER, token: '${FIGURA_TOKEN}' } },
+  });
+  const appStoreProject = projectFrom('/w/jetbridge.config.json', appStore);
+  const release = { ...meta, bundleId: 'io.acme.app', version: '1.4.0', build: '42' };
+  const completeWithout = (...dropped: string[]): StubbedRequest => {
+    const body: Record<string, unknown> = {
+      id: 'bld_abc123def456',
+      installUrl: 'https://figura.test/ota/tok123',
+      manifestUrl: MANIFEST,
+      indexUrl: 'https://figura.test/app/acme/builds',
+    };
+    for (const key of dropped) delete body[key];
+    return { method: 'POST', url: '/complete', body };
+  };
+
+  it('tells the server the method, and the bundle id and versions the .ipa carries', async () => {
+    const boundary = boundaryWith(serverStubs([completeWithout()]));
+    await publish(boundary, appStoreProject, { ota: appStore.ota!, ipa: IPA, meta: release });
+    const record = JSON.parse(String(boundary.requests[0]!.body)).record;
+    expect(record).toMatchObject({
+      method: 'app-store',
+      bundleId: 'io.acme.app',
+      version: '1.4.0',
+      build: '42',
+    });
+  });
+
+  it('fetches no manifest, because nothing installs it', async () => {
+    const boundary = boundaryWith(serverStubs([completeWithout()]));
+    await publish(boundary, appStoreProject, { ota: appStore.ota!, ipa: IPA, meta: release });
+    expect(boundary.requests.some((r) => r.method === 'HEAD')).toBe(false);
+  });
+
+  it('accepts a server that returns no install, manifest or index URL', async () => {
+    const boundary = boundaryWith(
+      serverStubs([completeWithout('installUrl', 'manifestUrl', 'indexUrl')]),
+    );
+    const result = await publish(boundary, appStoreProject, {
+      ota: appStore.ota!,
+      ipa: IPA,
+      meta: release,
+    });
+    expect(result).toMatchObject({
+      publishId: 'bld_abc123def456',
+      installUrl: '',
+      manifestUrl: '',
+      indexUrl: '',
+    });
+  });
+
+  it('still wants every URL for a build a phone installs', async () => {
+    const boundary = boundaryWith(serverStubs([completeWithout('manifestUrl')]));
+    const message = await failure(() => publish(boundary, project, { ota, ipa: IPA, meta }));
+    expect(message).toContain('does not understand');
   });
 });
 

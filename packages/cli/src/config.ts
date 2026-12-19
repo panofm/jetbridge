@@ -238,8 +238,13 @@ const otaSchema = z
      * has. `ad-hoc` and `enterprise` need a DISTRIBUTION certificate, which not
      * every team member holds — asking for one without it fails inside Apple's
      * API with a message about "no current certificates ... compatible with".
+     *
+     * `app-store` exports the project's own bundle ids for App Store Connect:
+     * no variant, no devices, no install link. It needs `publisher`.
      */
-    exportMethod: z.enum(['development', 'ad-hoc', 'enterprise']).default('development'),
+    exportMethod: z
+      .enum(['development', 'ad-hoc', 'enterprise', 'app-store'])
+      .default('development'),
     /** Builds kept on the index page before the oldest is dropped. */
     maxBuilds: z.number().int().positive().max(500).default(60),
     /**
@@ -272,6 +277,13 @@ const otaSchema = z
         code: 'custom',
         path: ['storage'],
         message: 'set exactly one of ota.storage (your own bucket) and ota.publisher (a server)',
+      });
+    }
+    if (ota.exportMethod === 'app-store' && ota.storage) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['exportMethod'],
+        message: 'an app-store build installs on no phone, so it needs ota.publisher, not a bucket',
       });
     }
   });

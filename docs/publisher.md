@@ -19,7 +19,7 @@ By default `jetbridge link` uploads to a bucket you own (`ota.storage`). Set `ot
 
 Any server can implement it. Each call to the server sends `Authorization: Bearer <token>`. A non-2xx response with `{ "error": "…" }` stops the run, and jetbridge prints the `error`.
 
-1. `POST <url>` with `{ "record": {…}, "icon": true }`. The record has `buildId`, `appName`, `bundleId`, `version`, `build`, `versionTag`, `variantBadge`, `branch`, `commit`, `dirty`, `builtAt`, `ipaSizeBytes`, `commitSha` (the full commit) and `repository` (`host/owner/name` from the configured remote, credentials dropped; empty outside git). A server can use the last two to find the pull request a build came from. A server must ignore fields it does not know. It returns:
+1. `POST <url>` with `{ "record": {…}, "icon": true }`. The record has `buildId`, `appName`, `bundleId`, `version`, `build`, `versionTag`, `variantBadge`, `branch`, `commit`, `dirty`, `builtAt`, `ipaSizeBytes`, `commitSha` (the full commit), `repository` (`host/owner/name` from the configured remote, credentials dropped; empty outside git) and `method` (`ota.exportMethod`). A server can use `commitSha` and `repository` to find the pull request a build came from. `bundleId`, `version` and `build` are what the exported `.ipa` reports. A server must ignore fields it does not know. It returns:
    ```json
    {
      "id": "…",
@@ -32,5 +32,7 @@ Any server can implement it. Each call to the server sends `Authorization: Beare
 2. `PUT` the `.ipa` to `ipaUpload.url`, and the icon to `iconUpload.url`. jetbridge sends only the listed headers, so the URLs carry their own authorization, for example presigned S3 URLs. The token never goes to them.
 3. `POST <completeUrl>` with `{}`. The server returns `{ "installUrl", "manifestUrl", "indexUrl", "id"?, "builds"? }`.
 4. jetbridge sends `HEAD <manifestUrl>` without auth, and fails if the response is not 2xx. iOS reports an unreachable manifest only as "Cannot connect".
+
+When `method` is `app-store`, the build installs on no device. The complete response may leave out `installUrl`, `manifestUrl` and `indexUrl`, and jetbridge skips step 4.
 
 The complete response may also carry `id`, the server's own id for the build (Figura returns `bld_…`). Without it, jetbridge uses the `id` from step 1. The `postLink` hook receives it as `JETBRIDGE_PUBLISH_ID`, with these URLs.

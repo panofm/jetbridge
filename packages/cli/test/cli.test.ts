@@ -31,6 +31,8 @@ const captured = vi.hoisted(() => ({
   calls: [] as Array<{ command: string; options: Record<string, unknown> }>,
   loads: [] as Array<string | undefined>,
   branch: 'feat/seeded-feed',
+  /** Replaces the default project for one run. */
+  project: undefined as unknown,
 }));
 
 const record =
@@ -64,7 +66,7 @@ vi.mock('../src/project.js', async (importOriginal) => {
     ...actual,
     loadProject: (_boundary: unknown, options: { configPath?: string } = {}) => {
       captured.loads.push(options.configPath);
-      return project;
+      return (captured.project as Project | undefined) ?? project;
     },
   };
 });
@@ -99,7 +101,9 @@ beforeEach(() => {
 
 afterEach(() => {
   process.argv = originalArgv;
+  process.exitCode = undefined;
   captured.branch = 'feat/seeded-feed';
+  captured.project = undefined;
   vi.restoreAllMocks();
 });
 
@@ -197,6 +201,32 @@ describe('the other flags each command carries', () => {
     const [call] = await runCli('link', '--configuration', 'Release');
     expect(call!.options).toMatchObject({ configuration: 'Release' });
   });
+
+  it('passes the marketing version and build number through to ota', async () => {
+    const [call] = await runCli('link', '--marketing-version', '1.4.0', '--build-number', '42');
+    expect(call!.options).toMatchObject({ marketingVersion: '1.4.0', buildNumber: '42' });
+  });
+
+  it('leaves both unset when neither flag is given', async () => {
+    const [call] = await runCli('link');
+    expect(call!.options.marketingVersion).toBeUndefined();
+    expect(call!.options.buildNumber).toBeUndefined();
+  });
+
+  it.each([['--suffix', 'wave'], ['--suffix'], ['--name', 'Acme Wave']])(
+    'refuses %s on an App Store link before anything runs',
+    async (...flag) => {
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      captured.project = projectFrom(
+        '/w/jetbridge.config.json',
+        testConfig({
+          ota: { exportMethod: 'app-store', publisher: { url: 'https://figura.test/builds' } },
+        }),
+      );
+      expect(await runCli('link', ...flag)).toEqual([]);
+      expect(process.exitCode).toBe(1);
+    },
+  );
 });
 
 describe('bundles', () => {
@@ -351,6 +381,16 @@ describe.skipIf(!built)('the built CLI', { timeout: SPAWN_BUDGET_MS }, () => {
     expect(result.code).not.toBe(0);
     expect(result.output).toContain('just the last segment');
     expect(result.output).not.toContain('ioacmeappdevwave');
+  });
+
+  it.each([
+    ['--marketing-version', 'v1.4'],
+    ['--marketing-version', '1.4.0.1'],
+    ['--build-number', '42a'],
+  ])('rejects %s %s, which App Store Connect would refuse', async (flag, value) => {
+    const result = await cli('link', flag, value);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain('one to three dot-separated integers');
   });
 
   it('rejects a display name with no letters or digits', async () => {

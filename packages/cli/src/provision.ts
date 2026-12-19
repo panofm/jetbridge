@@ -61,24 +61,29 @@ function rowsOr(
   return asArray(result.body.data);
 }
 
+/** The row id of a registered bundle id, or null when Apple has none. */
+export async function findBundleId(client: AscClient, identifier: string): Promise<string | null> {
+  const existing = await client.request<AscDocument>(
+    'GET',
+    `/v1/bundleIds?filter[identifier]=${encodeURIComponent(identifier)}&limit=5`,
+  );
+  if (existing.status === 404) return null;
+  // Apple's filter matches by prefix, so an exact comparison is required —
+  // otherwise `…dev.wave` matches when only `…dev.wavelength` exists.
+  const match = rowsOr(existing, `look up the bundle id ${identifier}`, 200).find(
+    (row) => row.attributes.identifier === identifier,
+  );
+  return match?.id ?? null;
+}
+
 /** Register the bundle id if it is not there already, and return its row id. */
 export async function ensureBundleId(
   client: AscClient,
   identifier: string,
   name: string,
 ): Promise<string> {
-  const existing = await client.request<AscDocument>(
-    'GET',
-    `/v1/bundleIds?filter[identifier]=${encodeURIComponent(identifier)}&limit=5`,
-  );
-  if (existing.status === 200) {
-    // Apple's filter matches by prefix, so an exact comparison is required —
-    // otherwise `…dev.wave` matches when only `…dev.wavelength` exists.
-    const match = asArray(existing.body.data).find(
-      (row) => row.attributes.identifier === identifier,
-    );
-    if (match) return match.id;
-  }
+  const existing = await findBundleId(client, identifier);
+  if (existing) return existing;
 
   const created = await client.request<AscDocument>('POST', '/v1/bundleIds', {
     data: {
@@ -138,6 +143,19 @@ export function localSigningThumbprints(boundary: Boundary): Set<string> {
 export const thumbprint = (base64: string): string =>
   createHash('sha1').update(Buffer.from(base64, 'base64')).digest('hex').toUpperCase();
 
+export interface LocalCertificate {
+  /** The App Store Connect row id. */
+  id: string;
+  /** SHA-1 thumbprint, which `xcodebuild` accepts as a signing identity. */
+  sha1: string;
+}
+
+/** An App Store export has no development fallback to suggest. */
+const APP_STORE_CERTIFICATE_ADVICE =
+  '\n  An App Store export needs an Apple Distribution certificate with its private key in\n' +
+  "  this keychain. jetbridge never creates one: import the team's existing certificate\n" +
+  '  (.p12) into this keychain, then re-run.';
+
 /**
  * The certificate whose private key is actually in this keychain.
  * The account may hold certificates belonging to other machines; signing with
@@ -148,6 +166,15 @@ export async function localCertificateId(
   client: AscClient,
   certificateType: 'DEVELOPMENT' | 'DISTRIBUTION' = 'DEVELOPMENT',
 ): Promise<string> {
+  return (await localCertificate(boundary, client, certificateType)).id;
+}
+
+export async function localCertificate(
+  boundary: Boundary,
+  client: AscClient,
+  certificateType: 'DEVELOPMENT' | 'DISTRIBUTION',
+  options: { appStore?: boolean } = {},
+): Promise<LocalCertificate> {
   const identities = localSigningThumbprints(boundary);
   const certificates = await client.request<AscDocument>(
     'GET',
@@ -159,10 +186,11 @@ export async function localCertificateId(
     return typeof content === 'string' && identities.has(thumbprint(content));
   });
   if (!match) {
+    const message = `no App Store Connect ${certificateType.toLowerCase()} certificate matches a signing identity in this keychain.`;
+    if (options.appStore) fail(message + APP_STORE_CERTIFICATE_ADVICE);
     const distribution = certificateType === 'DISTRIBUTION';
     fail(
-      `no App Store Connect ${certificateType.toLowerCase()} certificate matches a signing ` +
-        'identity in this keychain.\n' +
+      `${message}\n` +
         '  Create one in Xcode once (Settings › Accounts › Manage Certificates), or import the\n' +
         "  existing certificate's private key into this keychain." +
         (distribution
@@ -172,7 +200,7 @@ export async function localCertificateId(
           : ''),
     );
   }
-  return match.id;
+  return { id: match.id, sha1: thumbprint(match.attributes.certificateContent as string) };
 }
 
 export async function enabledDeviceIds(client: AscClient): Promise<string[]> {
@@ -283,7 +311,10 @@ export async function ensureProfile(
       relationships: {
         bundleId: { data: { type: 'bundleIds', id: options.bundleRowId } },
         certificates: { data: [{ type: 'certificates', id: options.certificateId }] },
-        devices: { data: options.deviceIds.map((id) => ({ type: 'devices', id })) },
+        // An App Store profile names no devices.
+        ...(options.deviceIds.length > 0
+          ? { devices: { data: options.deviceIds.map((id) => ({ type: 'devices', id })) } }
+          : {}),
       },
     },
   });

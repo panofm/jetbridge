@@ -164,4 +164,53 @@ describe('exportOptions.plist', () => {
       '<key>method</key>\n    <string>enterprise</string>',
     );
   });
+
+  it('exports for App Store Connect with symbols, its own build number and a named certificate', () => {
+    const sha1 = 'A'.repeat(40);
+    expect(
+      renderExportOptionsPlist({
+        teamId: 'ABCDE12345',
+        method: 'app-store-connect',
+        provisioningProfiles: {
+          'io.acme.app': 'UUID-APP',
+          'io.acme.app.uploadwidget': 'UUID-WIDGET',
+        },
+        signingCertificate: sha1,
+        appStore: true,
+      }),
+    ).toBe(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>method</key>
+    <string>app-store-connect</string>
+    <key>teamID</key>
+    <string>ABCDE12345</string>
+    <key>signingStyle</key>
+    <string>manual</string>
+    <key>destination</key>
+    <string>export</string>
+    <key>compileBitcode</key>
+    <false/>
+    <key>uploadSymbols</key>
+    <true/>
+    <key>stripSwiftSymbols</key>
+    <true/>
+    <key>manageAppVersionAndBuildNumber</key>
+    <false/>
+    <key>signingCertificate</key>
+    <string>${sha1}</string>
+    <key>provisioningProfiles</key>
+    <dict>
+        <key>io.acme.app</key>
+        <string>UUID-APP</string>
+        <key>io.acme.app.uploadwidget</key>
+        <string>UUID-WIDGET</string>
+    </dict>
+</dict>
+</plist>
+`,
+    );
+  });
 });

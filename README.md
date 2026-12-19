@@ -109,6 +109,21 @@ Every variant registers a bundle id and a profile with Apple, permanently. `jetb
 
 To publish through a server instead of your own bucket, for example Figura, set `ota.publisher` in place of `ota.storage`. See **[Publishing through a server](https://github.com/panofm/jetbridge/blob/main/docs/publisher.md)**.
 
+### `ota.exportMethod`
+
+How `link` signs and exports the `.ipa`:
+
+| Value                   | Certificate  | Installs on                       |
+| ----------------------- | ------------ | --------------------------------- |
+| `development` (default) | development  | every registered device           |
+| `ad-hoc`                | distribution | every registered device           |
+| `enterprise`            | distribution | your organization's devices       |
+| `app-store`             | distribution | none: it is for App Store Connect |
+
+`app-store` builds the project's own bundle ids for the archive configuration, never a variant, so it takes no `--suffix` or `--name`. It needs `ota.publisher`, the App Store Connect key, and an Apple Distribution certificate with its private key in the keychain. jetbridge never creates a certificate or registers a bundle id. It makes or reuses an App Store profile (`App Store <bundle id>`, no devices) for the app and every extension, and exports with the `app-store-connect` method (`app-store` before Xcode 15.3). It does not upload to Apple. The publisher receives the `.ipa` with `"method": "app-store"`, and jetbridge checks no install manifest. To sign the archive itself with these profiles, see [App Store builds](https://github.com/panofm/jetbridge/blob/main/docs/adopting.md#app-store-builds).
+
+Set the versions with `link --marketing-version 1.4.0 --build-number 42`. Each takes one to three dot-separated integers, for every export method. jetbridge passes them as `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`, writes them into any archived Info.plist that spells its versions out, and fails if a bundle in the `.ipa` reports another value. Without `--build-number`, the build number is the current Unix time.
+
 Nothing secret belongs in this file. Every credential is a `${VAR}` reference to the environment, never a value, so the config is safe to commit — and a bare `"ASC_API_KEY_ID"` is rejected rather than guessed at, because it reads as either a name or the secret.
 
 Your project also has to consume a few build settings that jetbridge passes on the command line — appending the variant suffix to the bundle id, and pointing at the generated profile. The names are fixed: `JETBRIDGE_SUFFIX`, `JETBRIDGE_DISPLAY_NAME`, `JETBRIDGE_SIGN_STYLE`, `JETBRIDGE_GIT_SHA`, and one `JETBRIDGE_PROFILE_<TARGET>` per target. Those lines, and the reduced entitlements a variant needs, are in **[Adopting jetbridge](https://github.com/panofm/jetbridge/blob/main/docs/adopting.md)**.

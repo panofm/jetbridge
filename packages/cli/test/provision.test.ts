@@ -14,6 +14,8 @@ import {
   ensureCapabilities,
   enabledDeviceIds,
   ensureProfile,
+  findBundleId,
+  localCertificate,
   localCertificateId,
   profileDirectory,
   profileNameFor,
@@ -297,6 +299,34 @@ describe('localCertificateId', () => {
     await expect(localCertificateId(boundary, client)).rejects.toThrow(
       /matches a signing identity in this keychain/,
     );
+  });
+});
+
+describe('localCertificate for an App Store export', () => {
+  it('returns the thumbprint xcodebuild signs with', async () => {
+    const boundary = boundaryWithCredentials();
+    const { client, calls } = recordingClient([certificatesListing(['MINE', MINE_DER])]);
+    expect(await localCertificate(boundary, client, 'DISTRIBUTION', { appStore: true })).toEqual({
+      id: 'MINE',
+      sha1: thumbprint(MINE_DER),
+    });
+    expect(calls[0]!.path).toContain('filter[certificateType]=DISTRIBUTION');
+  });
+
+  it('never suggests a development export, and never offers to create a certificate', async () => {
+    const boundary = boundaryWithCredentials();
+    const { client, calls } = recordingClient([certificatesListing(['OTHER', OTHER_DER])]);
+    const failure = localCertificate(boundary, client, 'DISTRIBUTION', { appStore: true });
+    await expect(failure).rejects.toThrow(/Apple Distribution certificate/);
+    await expect(failure).rejects.not.toThrow(/development|Manage Certificates/);
+    expect(calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+});
+
+describe('findBundleId', () => {
+  it('fails on an error from Apple rather than reading it as "not registered"', async () => {
+    const { client } = recordingClient([{ match: '/v1/bundleIds?filter', status: 401 }]);
+    await expect(findBundleId(client, 'io.acme.app')).rejects.toThrow(/401/);
   });
 });
 

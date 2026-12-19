@@ -63,7 +63,7 @@ export function authArgs(boundary: Boundary, config: Config): string[] {
 export function buildArgs(boundary: Boundary, project: Project, request: BuildRequest): string[] {
   return [
     ...buildBase(project, request, project.xcodebuildTarget(), request.derivedDataPath),
-    ...signSettings(request.suffix, request.profiles, resolveTargets(boundary, project)),
+    ...signSettings(Boolean(request.suffix), request.profiles, resolveTargets(boundary, project)),
     '-allowProvisioningUpdates',
     ...authArgs(boundary, project.config),
     ...(request.verbose ? [] : ['-quiet']),

@@ -7,7 +7,7 @@
  */
 import { z } from 'zod';
 import type { Boundary, HttpResponse } from './boundary.js';
-import { envRefName, type OtaPublisherConfig } from './config.js';
+import { envRefName, type OtaConfig, type OtaPublisherConfig } from './config.js';
 import { fail } from './project.js';
 
 /** What the server is told about a build. It ignores fields it does not know. */
@@ -28,6 +28,8 @@ export interface PublishedRecord {
   commitSha: string;
   /** `host/owner/name`, from the configured remote. Empty when there is none. */
   repository: string;
+  /** `ota.exportMethod`. An `app-store` build installs on no device. */
+  method: OtaConfig['exportMethod'];
 }
 
 const uploadSchema = z.object({
@@ -50,7 +52,21 @@ const doneSchema = z.object({
   builds: z.number().int().nonnegative().optional(),
 });
 
-export type PublishOutcome = Omit<z.infer<typeof doneSchema>, 'id'> & { id: string };
+/** An App Store build has no manifest to fetch, so a server may return no URLs. */
+const appStoreDoneSchema = doneSchema.extend({
+  installUrl: z.string().url().optional(),
+  manifestUrl: z.string().url().optional(),
+  indexUrl: z.string().url().optional(),
+});
+
+export interface PublishOutcome {
+  id: string;
+  /** Empty only for an App Store build. */
+  installUrl: string;
+  manifestUrl: string;
+  indexUrl: string;
+  builds?: number;
+}
 
 /** A large .ipa on a slow uplink is minutes, not the default seconds. */
 const UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
@@ -128,6 +144,13 @@ export async function publishToServer(
     body: '{}',
   });
   await expectOk(completed, `POST ${plan.completeUrl}`);
-  const done = await parsed(completed, doneSchema, plan.completeUrl);
-  return { ...done, id: done.id ?? plan.id };
+  const schema = build.record.method === 'app-store' ? appStoreDoneSchema : doneSchema;
+  const done = await parsed(completed, schema, plan.completeUrl);
+  return {
+    id: done.id ?? plan.id,
+    installUrl: done.installUrl ?? '',
+    manifestUrl: done.manifestUrl ?? '',
+    indexUrl: done.indexUrl ?? '',
+    ...(done.builds === undefined ? {} : { builds: done.builds }),
+  };
 }
