@@ -60,16 +60,18 @@ function resolveVariant(
 /** The build host and its key, with the key checked here rather than as an ssh failure later. */
 function buildHostOf(
   boundary: Boundary,
-  options: { buildHost?: string; buildHostSshKey?: string },
+  options: { buildHost?: string; buildHostSshKey?: string; buildHostShared?: boolean },
 ): BuildHost | undefined {
   if (!options.buildHost) {
     if (options.buildHostSshKey) fail('--build-host-ssh-key needs --build-host <ssh-destination>');
+    if (options.buildHostShared) fail('--build-host-shared needs --build-host <ssh-destination>');
     return undefined;
   }
-  if (!options.buildHostSshKey) return { host: options.buildHost };
+  const shared = Boolean(options.buildHostShared);
+  if (!options.buildHostSshKey) return { host: options.buildHost, shared };
   const key = resolve(options.buildHostSshKey.replace(/^~(?=\/)/, boundary.homedir()));
   if (!boundary.fs.exists(key)) fail(`--build-host-ssh-key: no file at ${key}`);
-  return { host: options.buildHost, key };
+  return { host: options.buildHost, key, shared };
 }
 
 const program = new Command();
@@ -250,6 +252,11 @@ machine(program.command('install'))
     '--build-host-ssh-key <path>',
     'private SSH key for --build-host; without it, ssh uses ~/.ssh/config and the ssh agent',
     process.env.JETBRIDGE_BUILD_HOST_SSH_KEY,
+  )
+  .option(
+    '--build-host-shared',
+    'on --build-host, build every variant in one tree per project, shared with everyone who builds as the same host user; one build at a time',
+    Boolean(process.env.JETBRIDGE_BUILD_HOST_SHARED),
   )
   .action(async (options) => {
     const { boundary, project } = open();

@@ -23,22 +23,25 @@ const HostOutput = z.object({ scheme: Settings, all: Settings });
 const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /**
- * Where a project builds on the host, relative to the host's home. Every variant, and everyone
- * who builds there, shares one source tree and one DerivedData: a tree last built from another
- * path recompiles every Swift file, so a tree per variant made every new variant a cold build.
+ * Where a build runs on the host, relative to the host's home: a tree per variant, or with
+ * `shared` one tree per project for every variant and everyone who builds as that host user.
+ * A tree last built from another path recompiles every Swift file, so only a shared tree lets a
+ * new variant start warm.
  */
-export const hostDirectory = (project: Project): string =>
-  `.jetbridge/host/${project.config.project.baseBundleId}`;
+export const hostDirectory = (project: Project, suffix: string, shared: boolean): string =>
+  shared
+    ? `.jetbridge/host/${project.config.project.baseBundleId}`
+    : `.jetbridge/builds/${project.config.project.baseBundleId}/${suffix}`;
 
 /** A variant's own folder on the host, where its upload and its built app wait outside the lock. */
 const variantFolder = (suffix: string): string => suffix || '_';
 
-/** One build at a time in the shared tree; a lock whose holder died is taken over. */
+/** One build at a time in a tree; a lock whose holder died is taken over. */
 const LOCK_WAIT_SECONDS = 45 * 60;
 
 /**
- * The host's side of a build, run in the project's host directory: wait for the shared tree,
- * copy the variant's upload into it by content, build, and set the app aside for the pull.
+ * The host's side of a build, run in the host directory: wait for the tree, copy the variant's
+ * upload into it by content, build, and set the app aside for the pull.
  * The copy compares content, never times: each person's checkout stamps its files with its own
  * times, and Xcode would recompile every file whose time changed.
  */
@@ -158,6 +161,8 @@ export interface BuildHost {
   host: string;
   /** A private key for this host only; otherwise ssh's own configuration decides. */
   key?: string;
+  /** Build every variant in one tree, shared with everyone who builds as the same host user. */
+  shared?: boolean;
 }
 
 /** Options every ssh and rsync call to the host shares. Never a prompt: a run is unattended. */
@@ -172,7 +177,7 @@ const SELECT_XCODE = `app=$(for app in /Applications/Xcode*.app; do echo "$(defa
 [ -n "$app" ] || { echo "no Xcode in /Applications" >&2; exit 1; }
 export DEVELOPER_DIR="$app/Contents/Developer" PATH="/opt/homebrew/bin:$PATH"`;
 
-/** A build needs this much free space on the host: the shared DerivedData, with packages. */
+/** A build needs this much free space on the host: one tree's DerivedData, with packages. */
 export const HOST_FREE_GB = 20;
 
 /** What the host must have before anything is copied to it; prints the Xcode it will use. */
@@ -196,7 +201,7 @@ export async function hostBuild(
 ): Promise<string> {
   const { report } = boundary;
   const { host } = buildHost;
-  const directory = hostDirectory(project);
+  const directory = hostDirectory(project, request.suffix, Boolean(buildHost.shared));
   const variant = variantFolder(request.suffix);
   const options = sshOptions(buildHost);
   const ssh = (script: string) =>
