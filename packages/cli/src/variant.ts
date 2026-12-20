@@ -34,6 +34,15 @@ export function sanitizeSuffix(raw: string, config: Config): string {
   return variantWords(raw, noiseWordsFor(config)).join('').toLowerCase();
 }
 
+/** True for a value `sanitizeSuffix` leaves as it is: already a slug. */
+export function isSlug(value: string, config: Config): boolean {
+  try {
+    return sanitizeSuffix(value, config) === value;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Human words for a variant, from the RAW slug — before `sanitizeSuffix`
  * collapses the separators a bundle id cannot carry. `seeded-feed` → `Seeded

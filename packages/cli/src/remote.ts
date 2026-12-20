@@ -7,14 +7,22 @@
  */
 import { isAbsolute, join, relative } from 'node:path';
 import { z } from 'zod';
-import type { Boundary, CommandResult } from './boundary.js';
+import { outputTail, type Boundary, type CommandResult } from './boundary.js';
 import { buildBase, productPath, type BuildRequest } from './build.js';
-import { liveBranchSlugs, type RemovalResult } from './bundles.js';
+import { liveBranchSlugs } from './bundles.js';
 import { fail, type Project } from './project.js';
 import { formatTable } from './reporter.js';
+import {
+  executeRemoval,
+  requireNames,
+  selectNamed,
+  type RemovalKind,
+  type RemovalResult,
+} from './removal.js';
 import { localSigningThumbprints } from './provision.js';
 import { parsePlist, plistString, plistXml, readPlistFile, type PlistValue } from './plist.js';
 import { parseProfilePlist, variantSettings } from './signing.js';
+import { isSlug } from './variant.js';
 
 const Settings = z.array(
   z.object({ target: z.string(), buildSettings: z.record(z.string(), z.string()) }),
@@ -179,7 +187,7 @@ export async function hostBuild(
 
   await report.run('host', `checked ${host}`, async (step) => {
     const checked = await ssh(preflightScript(directory));
-    const reason = checked.stderr.trim().split('\n').slice(-5).join('\n');
+    const reason = outputTail(checked, 5);
     // ssh exits 255 for its own failures; the script's checks exit 1.
     if (checked.code === 255) {
       fail(
@@ -230,10 +238,7 @@ printf ',"all":'; xcodebuild -showBuildSettings -json ${target} -alltargets ${ov
 printf '}'`;
   const settings = await report.run('build', `built on ${host}`, async () => {
     const result = await ssh(script);
-    if (!result.ok)
-      fail(
-        `the build on ${host} failed:\n${result.stderr.trim().split('\n').slice(-20).join('\n')}`,
-      );
+    if (!result.ok) fail(`the build on ${host} failed:\n${outputTail(result, 20)}`);
     return HostOutput.parse(JSON.parse(result.stdout));
   });
 
@@ -352,9 +357,6 @@ async function signApp(
 /* trees on the host: ls, rm, prune                                            */
 /* -------------------------------------------------------------------------- */
 
-/** A tree's folder is named by `sanitizeSuffix`, which makes nothing but this. */
-const TREE_SLUG = /^[a-z0-9]+$/;
-
 export interface HostTree {
   slug: string;
   /** Relative to the host's home. */
@@ -387,7 +389,7 @@ async function readHostTrees(
   if (!listed.ok) {
     fail(
       `could not list this project's trees on --build-host ${buildHost.host}; nothing was deleted:\n` +
-        listed.stderr.trim().split('\n').slice(-5).join('\n'),
+        outputTail(listed, 5),
     );
   }
   const trees: HostTree[] = [];
@@ -395,7 +397,7 @@ async function readHostTrees(
     const match = /^(\d+)\s+\.\/(.+)$/.exec(line.trim());
     if (!match) continue;
     const [, kb, name] = match as unknown as [string, string, string];
-    if (!TREE_SLUG.test(name)) {
+    if (!isSlug(name, project.config)) {
       boundary.report.note(`left alone: ${folder}/${name} is not named like a variant`);
       continue;
     }
@@ -428,43 +430,44 @@ export async function listHostTrees(
   return output;
 }
 
+const TREES: RemovalKind = {
+  noun: 'tree',
+  group: 'trees',
+  listing: 'what the build host holds',
+};
+
 /** The shared tail of `rm` and `prune`: print the plan, then stop or delete. */
-async function removeSelectedTrees(
+function removeSelectedTrees(
   boundary: Boundary,
   buildHost: BuildHost,
   selected: Array<{ tree: HostTree; reason?: string }>,
   yes: boolean,
 ): Promise<RemovalResult> {
-  const { report } = boundary;
   const { host } = buildHost;
-  report.note(yes ? `deleting on ${host}:` : `would delete on ${host}:`);
-  for (const { tree, reason } of selected) {
-    report.note(`  ${tree.path}  ${formatSize(tree.kb)}${reason ? `  (${reason})` : ''}`);
-  }
-  report.emit('plan', {
-    dryRun: !yes,
-    host,
-    trees: selected.map(({ tree, reason }) => ({ ...tree, ...(reason ? { reason } : {}) })),
-  });
-
-  const slugs = selected.map(({ tree }) => tree.slug);
-  if (!yes) {
-    report.warn(`dry run — nothing was deleted. Re-run with -y to remove ${slugs.length} tree(s).`);
-    report.done(true, { removed: 0, dryRun: true, slugs });
-    return { slugs, dryRun: true };
-  }
-
   const ssh = hostShell(boundary, buildHost);
-  for (const { tree } of selected) {
-    await report.run('remove', tree.slug, async (step) => {
-      step.detail(tree.path);
-      step.data({ slug: tree.slug, path: tree.path });
-      const removed = await ssh(`rm -rf -- ${quote(tree.path)}`);
-      if (!removed.ok) fail(`${tree.path} was not deleted on ${host}:\n${removed.stderr.trim()}`);
-    });
-  }
-  report.done(true, { removed: slugs.length, dryRun: false, slugs });
-  return { slugs, dryRun: false };
+  return executeRemoval(
+    boundary.report,
+    TREES,
+    {
+      where: `on ${host}`,
+      items: selected,
+      slug: ({ tree }) => tree.slug,
+      describe: ({ tree, reason }) =>
+        `  ${tree.path}  ${formatSize(tree.kb)}${reason ? `  (${reason})` : ''}`,
+      plan: {
+        host,
+        trees: selected.map(({ tree, reason }) => ({ ...tree, ...(reason ? { reason } : {}) })),
+      },
+      remove: async ({ tree }, step) => {
+        step.detail(tree.path);
+        step.data({ slug: tree.slug, path: tree.path });
+        const removed = await ssh(`rm -rf -- ${quote(tree.path)}`);
+        if (!removed.ok)
+          fail(`${tree.path} was not deleted on ${host}:\n${outputTail(removed, 5)}`);
+      },
+    },
+    yes,
+  );
 }
 
 /** Remove these trees by name. Asks the git remote nothing, so it works offline. */
@@ -474,29 +477,18 @@ export async function removeHostTrees(
   buildHost: BuildHost,
   options: { suffixes: string[]; yes?: boolean },
 ): Promise<RemovalResult> {
-  if (options.suffixes.length === 0) {
-    fail(
-      'name at least one tree to remove.\n' +
-        '  `jetbridge host ls` shows what the build host holds; `host prune` removes the stale ones.',
-    );
-  }
+  requireNames(TREES, options.suffixes);
   boundary.report.start({
-    command: 'host rm',
+    command: 'trees rm',
     data: { host: buildHost.host, slugs: options.suffixes, yes: Boolean(options.yes) },
-    title: ['host rm', options.suffixes.join(', ')],
+    title: ['trees rm', options.suffixes.join(', ')],
   });
 
   const trees = await readHostTrees(boundary, project, buildHost);
-  const selected = options.suffixes.map((slug) => {
-    const tree = trees.find((candidate) => candidate.slug === slug);
-    if (!tree) {
-      fail(
-        `no tree "${slug}" on ${buildHost.host} — nothing was deleted.\n` +
-          `  On the host: ${trees.map((candidate) => candidate.slug).join(', ') || '(none)'}`,
-      );
-    }
-    return { tree };
-  });
+  const selected = selectNamed(options.suffixes, trees, (tree) => tree.slug, {
+    what: (slug) => `no tree "${slug}" on ${buildHost.host}`,
+    known: 'On the host',
+  }).map((tree) => ({ tree }));
   return removeSelectedTrees(boundary, buildHost, selected, Boolean(options.yes));
 }
 
@@ -513,25 +505,20 @@ export async function pruneHostTrees(
 ): Promise<RemovalResult> {
   const { host } = buildHost;
   boundary.report.start({
-    command: 'host prune',
+    command: 'trees prune',
     data: { host, yes: Boolean(options.yes) },
-    title: ['host prune', host],
+    title: ['trees prune', host],
   });
 
   // Before ssh: an unreachable remote is the answer either way, and reading it as "every
   // branch is gone" would take every tree with it.
-  const live = await liveBranchSlugs(boundary, project, 'jetbridge host rm <slug>');
+  const live = await liveBranchSlugs(boundary, project, 'jetbridge trees rm <slug>');
   const trees = await readHostTrees(boundary, project, buildHost);
 
   const stale = trees.filter((tree) => !live.has(tree.slug));
   boundary.report.note(
     `${trees.length} tree(s) on ${host}, ${trees.length - stale.length} with a branch still on the remote.`,
   );
-  if (stale.length === 0) {
-    boundary.report.note('nothing to prune.');
-    boundary.report.done(true, { removed: 0, dryRun: false, slugs: [] });
-    return { slugs: [], dryRun: false };
-  }
 
   return removeSelectedTrees(
     boundary,

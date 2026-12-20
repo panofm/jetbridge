@@ -265,9 +265,9 @@ no App Store Connect development certificate matches a signing identity in this 
 
 A certificate in your Apple account whose private key is on another Mac cannot sign here. Either make a certificate on this machine, or export the key from the machine that has it.
 
-## `bundles prune` or `host prune` refuses to run offline
+## `bundles prune` or `trees prune` refuses to run offline
 
-**You see** — on a plane, on hotel Wi-Fi, or behind a VPN that cannot reach your git host, `jetbridge bundles prune` or `jetbridge host prune` stops instead of pruning.
+**You see** — on a plane, on hotel Wi-Fi, or behind a VPN that cannot reach your git host, `jetbridge bundles prune` or `jetbridge trees prune` stops instead of pruning.
 
 **What is wrong** — nothing. This is deliberate.
 
@@ -277,7 +277,7 @@ A certificate in your Apple account whose private key is on another Mac cannot s
 
 ```sh
 jetbridge bundles rm wave seededfeed
-jetbridge host rm wave seededfeed --build-host <user>@<host>
+jetbridge trees rm wave seededfeed --build-host <user>@<host>
 ```
 
 `rm` takes names and asks the remote nothing, so it works offline. It is still a dry run until you add `-y`.
@@ -335,7 +335,7 @@ Deletion is irreversible and Apple restores nothing, so a dry run is the default
 dry run — nothing was deleted. Re-run with --yes to remove 3 variant(s).
 ```
 
-Use `jetbridge bundles ls` first to see what the account actually holds for this project. `ls` is the default subcommand, so a bare `jetbridge bundles` lists too. `host rm` and `host prune` are dry runs the same way, and `jetbridge host ls` shows what the build host holds.
+Use `jetbridge bundles ls` first to see what the account actually holds for this project. `ls` is the default subcommand, so a bare `jetbridge bundles` lists too. `trees rm` and `trees prune` are dry runs the same way, and `jetbridge trees ls` shows what the build host holds.
 
 Both refuse to touch your base bundle id or the ids of extensions that ship in the plain build, whatever you name:
 

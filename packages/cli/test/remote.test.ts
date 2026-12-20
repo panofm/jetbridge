@@ -179,7 +179,7 @@ describe('host trees', () => {
       defaultCommandResult: { code: 0 },
     });
     await expect(pruneHostTrees(boundary, project, buildHost, { yes: true })).rejects.toThrow(
-      /could not reach the git remote[\s\S]*host rm <slug>/,
+      /could not reach the git remote[\s\S]*trees rm <slug>/,
     );
     expect(boundary.calls.filter((call) => call.command === 'ssh')).toEqual([]);
   });

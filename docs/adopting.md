@@ -413,7 +413,7 @@ these could not be worked out from the project, and there is nobody to ask:
   project.teamId — pass --team-id
 ```
 
-Every other command — `install`, `link`, `reindex`, `bundles ls`, `bundles provision`, `host ls` — asks nothing at all.
+Every other command — `install`, `link`, `reindex`, `bundles ls`, `bundles provision`, `trees ls` — asks nothing at all.
 
 Add `--json` to any command to read the result instead of the prose. Machine output goes to **stdout** and every human line to **stderr**, so one caller parses while a person watches:
 
@@ -421,7 +421,7 @@ Add `--json` to any command to read the result instead of the prose. Machine out
 jetbridge install --device --json 2>/dev/null | jq -c 'select(.event == "done")'
 ```
 
-`bundles ls --json` and `host ls --json` are the exceptions: each prints one array. `ls` is the default subcommand of both, so a bare `jetbridge bundles` or `jetbridge host` lists too. The event stream is described in the README.
+`bundles ls --json` and `trees ls --json` are the exceptions: each prints one array. `ls` is the default subcommand of both, so a bare `jetbridge bundles` or `jetbridge trees` lists too. The event stream is described in the README.
 
 Two more flags matter when a script has to be explicit rather than rely on the config:
 

@@ -44,6 +44,10 @@ export interface CommandResult {
   stderr: string;
 }
 
+/** The last lines a failed command printed: its error output, else what it wrote to stdout. */
+export const outputTail = (result: CommandResult, lines: number): string =>
+  (result.stderr || result.stdout).trim().split('\n').slice(-lines).join('\n');
+
 /** A command as it was invoked — what tests assert against. */
 export interface CommandCall {
   command: string;
