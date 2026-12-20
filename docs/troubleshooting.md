@@ -265,21 +265,22 @@ no App Store Connect development certificate matches a signing identity in this 
 
 A certificate in your Apple account whose private key is on another Mac cannot sign here. Either make a certificate on this machine, or export the key from the machine that has it.
 
-## `bundles prune` refuses to run offline
+## `bundles prune` or `host prune` refuses to run offline
 
-**You see** — on a plane, on hotel Wi-Fi, or behind a VPN that cannot reach your git host, `jetbridge bundles prune` stops instead of pruning.
+**You see** — on a plane, on hotel Wi-Fi, or behind a VPN that cannot reach your git host, `jetbridge bundles prune` or `jetbridge host prune` stops instead of pruning.
 
 **What is wrong** — nothing. This is deliberate.
 
-`prune` removes the variants whose git branch is gone from the remote. Working that out needs the remote's branch list. If the remote cannot be reached, the honest answer is "unknown", and the tempting one is "no branches came back, so every branch is gone" — which would delete every variant you have. So it aborts.
+`prune` removes the variants, or the build-host trees, whose git branch is gone from the remote. Working that out needs the remote's branch list. If the remote cannot be reached, the honest answer is "unknown", and the tempting one is "no branches came back, so every branch is gone" — which would delete every variant you have. So it aborts.
 
 **The fix** — get back on the network and re-run, or name what you want removed explicitly:
 
 ```sh
 jetbridge bundles rm wave seededfeed
+jetbridge host rm wave seededfeed --build-host <user>@<host>
 ```
 
-`bundles rm` takes names and asks the remote nothing, so it works offline. It is still a dry run until you add `-y`.
+`rm` takes names and asks the remote nothing, so it works offline. It is still a dry run until you add `-y`.
 
 ## Other messages
 
@@ -334,7 +335,7 @@ Deletion is irreversible and Apple restores nothing, so a dry run is the default
 dry run — nothing was deleted. Re-run with --yes to remove 3 variant(s).
 ```
 
-Use `jetbridge bundles ls` first to see what the account actually holds for this project. `ls` is the default subcommand, so a bare `jetbridge bundles` lists too.
+Use `jetbridge bundles ls` first to see what the account actually holds for this project. `ls` is the default subcommand, so a bare `jetbridge bundles` lists too. `host rm` and `host prune` are dry runs the same way, and `jetbridge host ls` shows what the build host holds.
 
 Both refuse to touch your base bundle id or the ids of extensions that ship in the plain build, whatever you name:
 

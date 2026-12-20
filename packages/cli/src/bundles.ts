@@ -28,6 +28,7 @@ import type { Boundary } from './boundary.js';
 import { resolveTargets, type ResolvedTarget } from './bundle-ids.js';
 import { labelPrefixFor, type Config } from './config.js';
 import { fail, type Project } from './project.js';
+import { formatTable } from './reporter.js';
 import { provisionVariant, type ProvisionedProfile } from './provision.js';
 import { sanitizeSuffix } from './variant.js';
 
@@ -254,26 +255,17 @@ export const toRecords = (variants: RegisteredVariant[]): VariantRecord[] =>
 
 const COLUMNS = ['SLUG', 'BUNDLE ID', 'PROFILES', 'CREATED'] as const;
 
-/**
- * One line per variant, columns padded to the widest cell. The header is always
- * printed, even with nothing to list, so a script can parse the shape of the
- * output without special-casing "empty".
- */
+/** One line per variant, under a header that is printed even with nothing to list. */
 export function renderTable(variants: RegisteredVariant[]): string {
-  const rows = variants.map((variant) => [
-    variant.suffix,
-    variant.app.identifier,
-    String(variant.profiles.length),
-    firstSeen(variant),
-  ]);
-  const widths = COLUMNS.map((heading, column) =>
-    Math.max(heading.length, ...rows.map((row) => row[column]!.length), 0),
+  return formatTable(
+    COLUMNS,
+    variants.map((variant) => [
+      variant.suffix,
+      variant.app.identifier,
+      String(variant.profiles.length),
+      firstSeen(variant),
+    ]),
   );
-  const line = (cells: readonly string[]): string =>
-    cells
-      .map((cell, column) => (column === cells.length - 1 ? cell : cell.padEnd(widths[column]!)))
-      .join('  ');
-  return [line(COLUMNS), ...rows.map(line)].join('\n');
 }
 
 /**

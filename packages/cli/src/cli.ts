@@ -18,7 +18,7 @@ import { JetbridgeError, fail, loadProject, type Project } from './project.js';
 import { simInstall } from './sim.js';
 import { assertSingleSegment, displayNameFor, sanitizeName, sanitizeSuffix } from './variant.js';
 import { branchSuffix } from './git.js';
-import { pruneHostTrees, type BuildHost } from './remote.js';
+import { listHostTrees, pruneHostTrees, removeHostTrees, type BuildHost } from './remote.js';
 import { wiredInstall } from './wired.js';
 
 interface VariantOptions {
@@ -385,16 +385,54 @@ const host = machine(
   program.command('host').description("this project's build trees on a --build-host Mac"),
 );
 
-withBuildHost(machine(host.command('prune')), 'the build Mac: user@host or a ~/.ssh/config alias')
-  .description(
-    "remove this project's trees on the build host whose git branch is gone from the remote (a build running in one fails)",
-  )
+const BUILD_MAC_HELP = 'the build Mac: user@host or a ~/.ssh/config alias';
+
+/** Every `host` command reads a build host, from the flag or `JETBRIDGE_BUILD_HOST`. */
+function hostFor(
+  boundary: Boundary,
+  command: string,
+  options: { buildHost?: string; buildHostSshKey?: string },
+): BuildHost {
+  const buildHost = buildHostOf(boundary, options);
+  if (!buildHost) fail(`host ${command} needs --build-host <ssh-destination>`);
+  return buildHost;
+}
+
+withBuildHost(machine(host.command('ls', { isDefault: true })), BUILD_MAC_HELP)
+  .alias('list')
+  .description("this project's trees on the build host, with their size")
+  .action(async (options: { buildHost?: string; buildHostSshKey?: string }) => {
+    const { boundary, project } = open();
+    await listHostTrees(boundary, project, hostFor(boundary, 'ls', options), {
+      json: boundary.report.json,
+    });
+  });
+
+withBuildHost(machine(host.command('rm <slug...>')), BUILD_MAC_HELP)
+  .description('remove these trees by name')
+  .option('-y, --yes', 'actually delete (without this, the plan is printed and nothing changes)')
+  .action(
+    async (
+      slugs: string[],
+      options: { buildHost?: string; buildHostSshKey?: string; yes?: boolean },
+    ) => {
+      for (const slug of slugs) assertSingleSegmentLoose(slug);
+      const { boundary, project } = open();
+      await removeHostTrees(boundary, project, hostFor(boundary, 'rm', options), {
+        suffixes: slugs.map((value) => sanitizeSuffix(value, project.config)),
+        yes: Boolean(options.yes),
+      });
+    },
+  );
+
+withBuildHost(machine(host.command('prune')), BUILD_MAC_HELP)
+  .description('remove trees whose git branch is gone from the remote')
   .option('-y, --yes', 'actually delete (without this, the plan is printed and nothing changes)')
   .action(async (options: { buildHost?: string; buildHostSshKey?: string; yes?: boolean }) => {
     const { boundary, project } = open();
-    const buildHost = buildHostOf(boundary, options);
-    if (!buildHost) fail('host prune needs --build-host <ssh-destination>');
-    await pruneHostTrees(boundary, project, buildHost, { yes: Boolean(options.yes) });
+    await pruneHostTrees(boundary, project, hostFor(boundary, 'prune', options), {
+      yes: Boolean(options.yes),
+    });
   });
 
 /**

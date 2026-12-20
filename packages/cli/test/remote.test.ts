@@ -9,7 +9,9 @@ import {
   SHARED_CACHE_SETTINGS,
   hostBuildArgs,
   includeRules,
+  listHostTrees,
   pruneHostTrees,
+  removeHostTrees,
   signedEntitlements,
   sshOptions,
   syncedFiles,
@@ -130,19 +132,20 @@ describe('sshOptions', () => {
   });
 });
 
-describe('pruneHostTrees', () => {
+describe('host trees', () => {
   const buildHost = { host: 'builder@mac' };
   const folder = `.jetbridge/builds/${project.config.project.baseBundleId}`;
   const rm = (slug: string) => `rm -rf -- '${folder}/${slug}'`;
-  const onHost = (trees: string[], listing: Partial<StubbedCommand> = {}) =>
+  /** A host holding these folders, as `du -sk` lists them, beside a remote with `main` and `wave`. */
+  const onHost = (folders: string[], listing: Partial<StubbedCommand> = {}) =>
     fakeBoundary({
       commands: [
         IN_REPO,
         { match: ['git', 'ls-remote'], stdout: lsRemote(['main', 'wave']) },
-        ...trees.map((slug) => ({ match: ['ssh', buildHost.host, rm(slug)] })),
+        ...folders.map((name) => ({ match: ['ssh', buildHost.host, rm(name)] })),
         {
           match: ['ssh', buildHost.host],
-          stdout: trees.map((slug) => `./${slug}\n`).join(''),
+          stdout: folders.map((name) => `4194304\t./${name}\n`).join(''),
           ...listing,
         },
       ],
@@ -150,7 +153,12 @@ describe('pruneHostTrees', () => {
   const removals = (boundary: FakeBoundary) =>
     boundary.calls.filter((call) => call.args.some((arg) => arg.startsWith('rm ')));
 
-  it('is a dry run by default', async () => {
+  it('lists only folders named like a variant, with their size', async () => {
+    const boundary = onHost(['wave', 'Notes.d']);
+    expect(await listHostTrees(boundary, project, buildHost)).toBe('SLUG  SIZE\nwave  4.0 GB');
+  });
+
+  it('prune is a dry run by default', async () => {
     const boundary = onHost(['wave', 'old']);
     await expect(pruneHostTrees(boundary, project, buildHost)).resolves.toEqual({
       slugs: ['old'],
@@ -159,19 +167,19 @@ describe('pruneHostTrees', () => {
     expect(removals(boundary)).toEqual([]);
   });
 
-  it('removes only the trees whose branch is gone, never a folder not named like a variant', async () => {
+  it('prune removes only the trees whose branch is gone, never a folder not named like a variant', async () => {
     const boundary = onHost(['wave', 'old', 'Notes.d']);
     await pruneHostTrees(boundary, project, buildHost, { yes: true });
     expect(removals(boundary).map((call) => call.args.at(-1))).toEqual([rm('old')]);
   });
 
-  it('sends nothing to the host when the git remote is unreachable', async () => {
+  it('prune sends nothing to the host when the git remote is unreachable', async () => {
     const boundary = fakeBoundary({
       commands: [IN_REPO, { match: ['git', 'ls-remote'], code: 128, stderr: 'no network' }],
       defaultCommandResult: { code: 0 },
     });
     await expect(pruneHostTrees(boundary, project, buildHost, { yes: true })).rejects.toThrow(
-      /could not reach the git remote/,
+      /could not reach the git remote[\s\S]*host rm <slug>/,
     );
     expect(boundary.calls.filter((call) => call.command === 'ssh')).toEqual([]);
   });
@@ -181,6 +189,21 @@ describe('pruneHostTrees', () => {
     await expect(pruneHostTrees(boundary, project, buildHost, { yes: true })).rejects.toThrow(
       /nothing was deleted/,
     );
+    expect(removals(boundary)).toEqual([]);
+  });
+
+  it('rm removes the named tree and asks the git remote nothing', async () => {
+    const boundary = onHost(['wave', 'old']);
+    await removeHostTrees(boundary, project, buildHost, { suffixes: ['wave'], yes: true });
+    expect(removals(boundary).map((call) => call.args.at(-1))).toEqual([rm('wave')]);
+    expect(boundary.calls.filter((call) => call.command === 'git')).toEqual([]);
+  });
+
+  it('rm refuses a name with no tree on the host, deleting nothing', async () => {
+    const boundary = onHost(['wave', 'Notes.d']);
+    await expect(
+      removeHostTrees(boundary, project, buildHost, { suffixes: ['wave', 'notes'], yes: true }),
+    ).rejects.toThrow(/no tree "notes"[\s\S]*nothing was deleted/);
     expect(removals(boundary)).toEqual([]);
   });
 });

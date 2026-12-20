@@ -7,10 +7,11 @@
  */
 import { isAbsolute, join, relative } from 'node:path';
 import { z } from 'zod';
-import type { Boundary } from './boundary.js';
+import type { Boundary, CommandResult } from './boundary.js';
 import { buildBase, productPath, type BuildRequest } from './build.js';
 import { liveBranchSlugs, type RemovalResult } from './bundles.js';
 import { fail, type Project } from './project.js';
+import { formatTable } from './reporter.js';
 import { localSigningThumbprints } from './provision.js';
 import { parsePlist, plistString, plistXml, readPlistFile, type PlistValue } from './plist.js';
 import { parseProfilePlist, variantSettings } from './signing.js';
@@ -122,6 +123,14 @@ export const sshOptions = ({ key }: BuildHost): string[] => [
   ...(key ? ['-i', key, '-o', 'IdentitiesOnly=yes'] : []),
 ];
 
+/** Runs a script on the host; the caller reads the exit code. */
+const hostShell =
+  (boundary: Boundary, buildHost: BuildHost) =>
+  (script: string): Promise<CommandResult> =>
+    boundary.exec.run('ssh', [...sshOptions(buildHost), buildHost.host, script], {
+      allowFail: true,
+    });
+
 /** The newest Xcode in /Applications: the host's selected one may be the Command Line Tools. */
 const SELECT_XCODE = `app=$(for app in /Applications/Xcode*.app; do echo "$(defaults read "$app/Contents/version" CFBundleShortVersionString) $app"; done | sort -V | tail -1 | cut -d' ' -f2-)
 [ -n "$app" ] || { echo "no Xcode in /Applications" >&2; exit 1; }
@@ -165,10 +174,8 @@ export async function hostBuild(
   const { report } = boundary;
   const { host } = buildHost;
   const directory = hostDirectory(project, request.suffix);
-  const options = sshOptions(buildHost);
-  const ssh = (script: string) =>
-    boundary.exec.run('ssh', [...options, host, script], { allowFail: true });
-  const rsyncShell = ['ssh', ...options].map(quote).join(' ');
+  const ssh = hostShell(boundary, buildHost);
+  const rsyncShell = ['ssh', ...sshOptions(buildHost)].map(quote).join(' ');
 
   await report.run('host', `checked ${host}`, async (step) => {
     const checked = await ssh(preflightScript(directory));
@@ -341,14 +348,162 @@ async function signApp(
   await sign(app);
 }
 
+/* -------------------------------------------------------------------------- */
+/* trees on the host: ls, rm, prune                                            */
+/* -------------------------------------------------------------------------- */
+
 /** A tree's folder is named by `sanitizeSuffix`, which makes nothing but this. */
 const TREE_SLUG = /^[a-z0-9]+$/;
 
+export interface HostTree {
+  slug: string;
+  /** Relative to the host's home. */
+  path: string;
+  /** Size on disk, as `du -sk` reports it. */
+  kb: number;
+}
+
+const formatSize = (kb: number): string =>
+  kb >= 1024 * 1024 ? `${(kb / 1024 / 1024).toFixed(1)} GB` : `${Math.round(kb / 1024)} MB`;
+
+/**
+ * This project's trees on the host. Only folders named like a slug are trees; anything else in
+ * the project's folder is reported and left out, so no command here can delete it.
+ */
+async function readHostTrees(
+  boundary: Boundary,
+  project: Project,
+  buildHost: BuildHost,
+): Promise<HostTree[]> {
+  const folder = hostProjectDirectory(project);
+  // `find`, not a glob: the host's login shell may be zsh, where a glob that matches nothing
+  // is an error rather than an empty list.
+  const listed = await hostShell(
+    boundary,
+    buildHost,
+  )(
+    `[ -d ${quote(folder)} ] || exit 0\ncd ${quote(folder)} && find . -mindepth 1 -maxdepth 1 -type d -exec du -sk {} +`,
+  );
+  if (!listed.ok) {
+    fail(
+      `could not list this project's trees on --build-host ${buildHost.host}; nothing was deleted:\n` +
+        listed.stderr.trim().split('\n').slice(-5).join('\n'),
+    );
+  }
+  const trees: HostTree[] = [];
+  for (const line of listed.stdout.split('\n')) {
+    const match = /^(\d+)\s+\.\/(.+)$/.exec(line.trim());
+    if (!match) continue;
+    const [, kb, name] = match as unknown as [string, string, string];
+    if (!TREE_SLUG.test(name)) {
+      boundary.report.note(`left alone: ${folder}/${name} is not named like a variant`);
+      continue;
+    }
+    trees.push({ slug: name, path: hostDirectory(project, name), kb: Number(kb) });
+  }
+  return trees.sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+/**
+ * The listing, in the shape of `bundles ls`: a table on stdout, or with `--json` one array and
+ * nothing else. Returned too, so the shape is testable without scraping a stream.
+ */
+export async function listHostTrees(
+  boundary: Boundary,
+  project: Project,
+  buildHost: BuildHost,
+  options: { json?: boolean } = {},
+): Promise<string> {
+  const trees = await readHostTrees(boundary, project, buildHost);
+  if (trees.length === 0 && !options.json) {
+    boundary.log.info(`no trees of ${project.config.project.baseBundleId} on ${buildHost.host}.`);
+  }
+  const output = options.json
+    ? JSON.stringify(trees, null, 2)
+    : formatTable(
+        ['SLUG', 'SIZE'],
+        trees.map((tree) => [tree.slug, formatSize(tree.kb)]),
+      );
+  boundary.report.write(output);
+  return output;
+}
+
+/** The shared tail of `rm` and `prune`: print the plan, then stop or delete. */
+async function removeSelectedTrees(
+  boundary: Boundary,
+  buildHost: BuildHost,
+  selected: Array<{ tree: HostTree; reason?: string }>,
+  yes: boolean,
+): Promise<RemovalResult> {
+  const { report } = boundary;
+  const { host } = buildHost;
+  report.note(yes ? `deleting on ${host}:` : `would delete on ${host}:`);
+  for (const { tree, reason } of selected) {
+    report.note(`  ${tree.path}  ${formatSize(tree.kb)}${reason ? `  (${reason})` : ''}`);
+  }
+  report.emit('plan', {
+    dryRun: !yes,
+    host,
+    trees: selected.map(({ tree, reason }) => ({ ...tree, ...(reason ? { reason } : {}) })),
+  });
+
+  const slugs = selected.map(({ tree }) => tree.slug);
+  if (!yes) {
+    report.warn(`dry run — nothing was deleted. Re-run with -y to remove ${slugs.length} tree(s).`);
+    report.done(true, { removed: 0, dryRun: true, slugs });
+    return { slugs, dryRun: true };
+  }
+
+  const ssh = hostShell(boundary, buildHost);
+  for (const { tree } of selected) {
+    await report.run('remove', tree.slug, async (step) => {
+      step.detail(tree.path);
+      step.data({ slug: tree.slug, path: tree.path });
+      const removed = await ssh(`rm -rf -- ${quote(tree.path)}`);
+      if (!removed.ok) fail(`${tree.path} was not deleted on ${host}:\n${removed.stderr.trim()}`);
+    });
+  }
+  report.done(true, { removed: slugs.length, dryRun: false, slugs });
+  return { slugs, dryRun: false };
+}
+
+/** Remove these trees by name. Asks the git remote nothing, so it works offline. */
+export async function removeHostTrees(
+  boundary: Boundary,
+  project: Project,
+  buildHost: BuildHost,
+  options: { suffixes: string[]; yes?: boolean },
+): Promise<RemovalResult> {
+  if (options.suffixes.length === 0) {
+    fail(
+      'name at least one tree to remove.\n' +
+        '  `jetbridge host ls` shows what the build host holds; `host prune` removes the stale ones.',
+    );
+  }
+  boundary.report.start({
+    command: 'host rm',
+    data: { host: buildHost.host, slugs: options.suffixes, yes: Boolean(options.yes) },
+    title: ['host rm', options.suffixes.join(', ')],
+  });
+
+  const trees = await readHostTrees(boundary, project, buildHost);
+  const selected = options.suffixes.map((slug) => {
+    const tree = trees.find((candidate) => candidate.slug === slug);
+    if (!tree) {
+      fail(
+        `no tree "${slug}" on ${buildHost.host} — nothing was deleted.\n` +
+          `  On the host: ${trees.map((candidate) => candidate.slug).join(', ') || '(none)'}`,
+      );
+    }
+    return { tree };
+  });
+  return removeSelectedTrees(boundary, buildHost, selected, Boolean(options.yes));
+}
+
 /**
  * Remove this project's trees on the build host whose branch is gone from the remote: the rule
- * `bundles prune` uses, so nothing here picks an age or a size. A dry run unless `yes`. Only
- * folders named like a slug in this project's folder are candidates; the shared compilation
- * cache and other projects' trees are never touched.
+ * `bundles prune` uses, so nothing here picks an age or a size. The shared compilation cache and
+ * other projects' trees are never touched.
  */
 export async function pruneHostTrees(
   boundary: Boundary,
@@ -356,71 +511,32 @@ export async function pruneHostTrees(
   buildHost: BuildHost,
   options: { yes?: boolean } = {},
 ): Promise<RemovalResult> {
-  const { report } = boundary;
   const { host } = buildHost;
-  const yes = Boolean(options.yes);
-  const folder = hostProjectDirectory(project);
-  const ssh = (script: string) =>
-    boundary.exec.run('ssh', [...sshOptions(buildHost), host, script], { allowFail: true });
-
-  report.start({ command: 'host prune', data: { host, yes }, title: ['host prune', host] });
+  boundary.report.start({
+    command: 'host prune',
+    data: { host, yes: Boolean(options.yes) },
+    title: ['host prune', host],
+  });
 
   // Before ssh: an unreachable remote is the answer either way, and reading it as "every
   // branch is gone" would take every tree with it.
-  const live = await liveBranchSlugs(boundary, project, `ssh ${host} rm -rf ${folder}/<slug>`);
+  const live = await liveBranchSlugs(boundary, project, 'jetbridge host rm <slug>');
+  const trees = await readHostTrees(boundary, project, buildHost);
 
-  // `find`, not a glob: the host's login shell may be zsh, where a glob that matches nothing
-  // is an error rather than an empty list.
-  const listed = await ssh(
-    `[ -d ${quote(folder)} ] || exit 0\ncd ${quote(folder)} && find . -mindepth 1 -maxdepth 1 -type d`,
-  );
-  if (!listed.ok) {
-    fail(
-      `could not list the trees on --build-host ${host}, so nothing was deleted:\n` +
-        listed.stderr.trim().split('\n').slice(-5).join('\n'),
-    );
-  }
-  const names = listed.stdout
-    .split('\n')
-    .map((line) => line.trim().replace(/^\.\//, ''))
-    .filter(Boolean);
-  for (const name of names.filter((candidate) => !TREE_SLUG.test(candidate))) {
-    report.note(`left alone: ${folder}/${name} is not named like a variant`);
-  }
-  const trees = names.filter((name) => TREE_SLUG.test(name));
-  const stale = trees.filter((slug) => !live.has(slug)).sort();
-  report.note(
+  const stale = trees.filter((tree) => !live.has(tree.slug));
+  boundary.report.note(
     `${trees.length} tree(s) on ${host}, ${trees.length - stale.length} with a branch still on the remote.`,
   );
   if (stale.length === 0) {
-    report.note('nothing to prune.');
-    report.done(true, { removed: 0, dryRun: false, slugs: [] });
+    boundary.report.note('nothing to prune.');
+    boundary.report.done(true, { removed: 0, dryRun: false, slugs: [] });
     return { slugs: [], dryRun: false };
   }
 
-  const reason = 'no branch on the remote maps to this slug';
-  report.note(yes ? `deleting on ${host}:` : `would delete on ${host}:`);
-  for (const slug of stale) report.note(`  ${hostDirectory(project, slug)} (${reason})`);
-  report.emit('plan', {
-    dryRun: !yes,
-    host,
-    trees: stale.map((slug) => ({ slug, path: hostDirectory(project, slug), reason })),
-  });
-  if (!yes) {
-    report.warn(`dry run — nothing was deleted. Re-run with -y to remove ${stale.length} tree(s).`);
-    report.done(true, { removed: 0, dryRun: true, slugs: stale });
-    return { slugs: stale, dryRun: true };
-  }
-
-  for (const slug of stale) {
-    await report.run('remove', slug, async (step) => {
-      const path = hostDirectory(project, slug);
-      step.detail(path);
-      step.data({ slug, path });
-      const removed = await ssh(`rm -rf -- ${quote(path)}`);
-      if (!removed.ok) fail(`${path} was not deleted on ${host}:\n${removed.stderr.trim()}`);
-    });
-  }
-  report.done(true, { removed: stale.length, dryRun: false, slugs: stale });
-  return { slugs: stale, dryRun: false };
+  return removeSelectedTrees(
+    boundary,
+    buildHost,
+    stale.map((tree) => ({ tree, reason: 'no branch on the remote maps to this slug' })),
+    Boolean(options.yes),
+  );
 }
