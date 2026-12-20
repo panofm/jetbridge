@@ -18,7 +18,7 @@ import { JetbridgeError, fail, loadProject, type Project } from './project.js';
 import { simInstall } from './sim.js';
 import { assertSingleSegment, displayNameFor, sanitizeName, sanitizeSuffix } from './variant.js';
 import { branchSuffix } from './git.js';
-import type { BuildHost } from './remote.js';
+import { listHostTrees, pruneHostTrees, removeHostTrees, type BuildHost } from './remote.js';
 import { wiredInstall } from './wired.js';
 
 interface VariantOptions {
@@ -60,17 +60,29 @@ function resolveVariant(
 /** The build host and its key, with the key checked here rather than as an ssh failure later. */
 function buildHostOf(
   boundary: Boundary,
-  options: { buildHost?: string; buildHostSshKey?: string },
+  options: { buildHost?: string; buildHostSshKey?: string; buildHostShared?: boolean },
 ): BuildHost | undefined {
   if (!options.buildHost) {
     if (options.buildHostSshKey) fail('--build-host-ssh-key needs --build-host <ssh-destination>');
+    if (options.buildHostShared) fail('--build-host-shared needs --build-host <ssh-destination>');
     return undefined;
   }
-  if (!options.buildHostSshKey) return { host: options.buildHost };
+  const shared = Boolean(options.buildHostShared);
+  if (!options.buildHostSshKey) return { host: options.buildHost, shared };
   const key = resolve(options.buildHostSshKey.replace(/^~(?=\/)/, boundary.homedir()));
   if (!boundary.fs.exists(key)) fail(`--build-host-ssh-key: no file at ${key}`);
-  return { host: options.buildHost, key };
+  return { host: options.buildHost, key, shared };
 }
+
+/** The flags that reach a build host: `install` builds there, `trees prune` cleans up after it. */
+const withBuildHost = (command: Command, hostHelp: string): Command =>
+  command
+    .option('--build-host <ssh-destination>', hostHelp, process.env.JETBRIDGE_BUILD_HOST)
+    .option(
+      '--build-host-ssh-key <path>',
+      'private SSH key for --build-host; without it, ssh uses ~/.ssh/config and the ssh agent',
+      process.env.JETBRIDGE_BUILD_HOST_SSH_KEY,
+    );
 
 const program = new Command();
 
@@ -141,6 +153,8 @@ const parseSuffix = (value: string): string => {
   return value;
 };
 
+const YES_FLAG = '-y, --yes';
+const YES_HELP = 'actually delete (without this, the plan is printed and nothing changes)';
 const SUFFIX_FLAG = '-s, --suffix [slug]';
 const SUFFIX_HELP = 'variant build; a bare flag names it after the current git branch';
 const NAME_FLAG = '-n, --name <name>';
@@ -228,28 +242,26 @@ function resolveDestination(options: { device?: string | boolean; simulator?: st
   };
 }
 
-machine(program.command('install'))
-  .description('build and install — on a simulator by default, or over the cable with --device')
-  .option(SUFFIX_FLAG, SUFFIX_HELP, parseSuffix)
-  .option(NAME_FLAG, NAME_HELP, parseName)
-  .option('-d, --device [id]', 'install over the cable; give an id to pick one device')
-  .option('--simulator [name]', 'install on a simulator (the default); give a name or udid')
-  // `--configuration`, not `--config`: Xcode's own word, and one keystroke
-  // from the root `--config-file` is two meanings of "config" too close together.
-  .option('-c, --configuration <name>', 'build configuration')
-  .option('--clean', 'wipe cached DerivedData first')
-  .option('--reprovision', 'bypass the profile cache and provision fresh (--device only)')
-  .option('--verbose', 'stream the whole xcodebuild log instead of the quiet one')
-  .option('--derived-data <path>', 'build here instead of the per-variant cache')
+withBuildHost(
+  machine(program.command('install'))
+    .description('build and install — on a simulator by default, or over the cable with --device')
+    .option(SUFFIX_FLAG, SUFFIX_HELP, parseSuffix)
+    .option(NAME_FLAG, NAME_HELP, parseName)
+    .option('-d, --device [id]', 'install over the cable; give an id to pick one device')
+    .option('--simulator [name]', 'install on a simulator (the default); give a name or udid')
+    // `--configuration`, not `--config`: Xcode's own word, and one keystroke
+    // from the root `--config-file` is two meanings of "config" too close together.
+    .option('-c, --configuration <name>', 'build configuration')
+    .option('--clean', 'wipe cached DerivedData first')
+    .option('--reprovision', 'bypass the profile cache and provision fresh (--device only)')
+    .option('--verbose', 'stream the whole xcodebuild log instead of the quiet one')
+    .option('--derived-data <path>', 'build here instead of the per-variant cache'),
+  'compile on another Mac over ssh (user@host or a ~/.ssh/config alias), then sign and install from this Mac; needs --device and --suffix',
+)
   .option(
-    '--build-host <ssh-destination>',
-    'compile on another Mac over ssh (user@host or a ~/.ssh/config alias), then sign and install from this Mac; needs --device and --suffix',
-    process.env.JETBRIDGE_BUILD_HOST,
-  )
-  .option(
-    '--build-host-ssh-key <path>',
-    'private SSH key for --build-host; without it, ssh uses ~/.ssh/config and the ssh agent',
-    process.env.JETBRIDGE_BUILD_HOST_SSH_KEY,
+    '--build-host-shared',
+    "on --build-host, share one compilation cache across every variant's tree and everyone who builds as the same host user",
+    Boolean(process.env.JETBRIDGE_BUILD_HOST_SHARED),
   )
   .action(async (options) => {
     const { boundary, project } = open();
@@ -349,26 +361,88 @@ machine(bundles.command('provision [slug]'))
 
 machine(bundles.command('rm <slug...>'))
   .description('remove these variants by name')
-  .option('-y, --yes', 'actually delete (without this, the plan is printed and nothing changes)')
+  .option(YES_FLAG, YES_HELP)
   .action(async (slugs: string[], options: { yes?: boolean }) => {
-    // Validate the arguments BEFORE loading the config: a variadic argument
-    // gets no commander parser, and checking afterwards means a typo outside a
-    // project is reported as a missing config file — the wrong problem.
-    for (const slug of slugs) assertSingleSegmentLoose(slug);
-    const { boundary, project } = open();
-    await removeBundles(boundary, project, {
-      suffixes: slugs.map((value) => sanitizeSuffix(value, project.config)),
-      yes: Boolean(options.yes),
-    });
+    const { boundary, project, suffixes } = openNamed(slugs);
+    await removeBundles(boundary, project, { suffixes, yes: Boolean(options.yes) });
   });
 
 machine(bundles.command('prune'))
   .description('remove variants whose git branch is gone from the remote')
-  .option('-y, --yes', 'actually delete (without this, the plan is printed and nothing changes)')
+  .option(YES_FLAG, YES_HELP)
   .action(async (options: { yes?: boolean }) => {
     const { boundary, project } = open();
     await pruneBundles(boundary, project, { yes: Boolean(options.yes) });
   });
+
+/** This project's build trees on a --build-host Mac, in the same noun-first shape as `bundles`. */
+const trees = machine(
+  program.command('trees').description("this project's build trees on a --build-host Mac"),
+);
+
+const BUILD_MAC_HELP = 'the build Mac: user@host or a ~/.ssh/config alias';
+
+/** Every `trees` command reads a build host, from the flag or `JETBRIDGE_BUILD_HOST`. */
+function hostFor(
+  boundary: Boundary,
+  command: string,
+  options: { buildHost?: string; buildHostSshKey?: string },
+): BuildHost {
+  const buildHost = buildHostOf(boundary, options);
+  if (!buildHost) fail(`trees ${command} needs --build-host <ssh-destination>`);
+  return buildHost;
+}
+
+withBuildHost(machine(trees.command('ls', { isDefault: true })), BUILD_MAC_HELP)
+  .alias('list')
+  .description("this project's trees on the build host, with their size")
+  .action(async (options: { buildHost?: string; buildHostSshKey?: string }) => {
+    const { boundary, project } = open();
+    await listHostTrees(boundary, project, hostFor(boundary, 'ls', options), {
+      json: boundary.report.json,
+    });
+  });
+
+withBuildHost(machine(trees.command('rm <slug...>')), BUILD_MAC_HELP)
+  .description('remove these trees by name')
+  .option(YES_FLAG, YES_HELP)
+  .action(
+    async (
+      slugs: string[],
+      options: { buildHost?: string; buildHostSshKey?: string; yes?: boolean },
+    ) => {
+      const { boundary, project, suffixes } = openNamed(slugs);
+      await removeHostTrees(boundary, project, hostFor(boundary, 'rm', options), {
+        suffixes,
+        yes: Boolean(options.yes),
+      });
+    },
+  );
+
+withBuildHost(machine(trees.command('prune')), BUILD_MAC_HELP)
+  .description('remove trees whose git branch is gone from the remote')
+  .option(YES_FLAG, YES_HELP)
+  .action(async (options: { buildHost?: string; buildHostSshKey?: string; yes?: boolean }) => {
+    const { boundary, project } = open();
+    await pruneHostTrees(boundary, project, hostFor(boundary, 'prune', options), {
+      yes: Boolean(options.yes),
+    });
+  });
+
+/**
+ * `rm`'s names as slugs. They are checked BEFORE the config loads: a variadic argument gets no
+ * commander parser, and checking afterwards means a typo outside a project is reported as a
+ * missing config file — the wrong problem.
+ */
+function openNamed(slugs: string[]): { boundary: Boundary; project: Project; suffixes: string[] } {
+  for (const slug of slugs) assertSingleSegmentLoose(slug);
+  const { boundary, project } = open();
+  return {
+    boundary,
+    project,
+    suffixes: slugs.map((value) => sanitizeSuffix(value, project.config)),
+  };
+}
 
 /**
  * The config is not loaded yet, so the base bundle id cannot be quoted back —

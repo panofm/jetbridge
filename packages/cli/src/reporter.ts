@@ -266,3 +266,19 @@ export const silentReporter = (): Reporter =>
     tty: false,
     json: false,
   });
+
+/**
+ * One line per row, columns padded to the widest cell; the last column is never padded. The
+ * header is always printed, even with no rows, so a script can parse the shape of the output
+ * without special-casing "empty".
+ */
+export function formatTable(headings: readonly string[], rows: readonly string[][]): string {
+  const widths = headings.map((heading, column) =>
+    Math.max(heading.length, ...rows.map((row) => row[column]!.length), 0),
+  );
+  const line = (cells: readonly string[]): string =>
+    cells
+      .map((cell, column) => (column === cells.length - 1 ? cell : cell.padEnd(widths[column]!)))
+      .join('  ');
+  return [line(headings), ...rows.map(line)].join('\n');
+}
