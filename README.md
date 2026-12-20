@@ -36,6 +36,7 @@ npx jetbridge link                 # upload, and print a link anyone can install
 | `jetbridge bundles provision` | refresh profiles without building                 | yes                     |
 | `jetbridge bundles rm <slug>` | remove named variants                             | yes                     |
 | `jetbridge bundles prune`     | remove variants whose git branch is gone          | yes                     |
+| `jetbridge host prune`        | remove build-host trees whose git branch is gone  | no                      |
 | `jetbridge reindex`           | rebuild the build index page from the bucket      | no                      |
 
 The destination is a flag, not a separate command: `--device` means the cable, and `--device "Dev's iPhone"` means that one phone. Same for `--simulator`.
@@ -54,9 +55,9 @@ To compile on another Mac and install from this one:
 
 Before it copies files, jetbridge checks the build Mac for ssh access, Xcode, the iOS platform, free space and rsync, and stops with the reason. The build Mac compiles with signing off and gets no keys or credentials. This Mac signs and installs.
 
-Each variant builds in its own tree on the build Mac (`~/.jetbridge/builds/<baseBundleId>/<suffix>`), so a new variant starts cold. With `--build-host-shared`, every tree uses one Xcode compilation cache (`~/.jetbridge/cache`), so a new variant or a teammate's build compiles from it instead of from scratch, and builds still run side by side. Give your team one build account on the host to share that cache. jetbridge deletes no trees and sets no cache size: the project's `COMPILATION_CACHE_LIMIT_SIZE` or `COMPILATION_CACHE_LIMIT_PERCENT` applies, else Xcode's default.
+Each variant builds in its own tree on the build Mac (`~/.jetbridge/builds/<baseBundleId>/<suffix>`), so a new variant starts cold. With `--build-host-shared`, every tree uses one Xcode compilation cache (`~/.jetbridge/cache`), so a new variant or a teammate's build compiles from it instead of from scratch, and builds still run side by side. Give your team one build account on the host to share that cache. Trees stay until `jetbridge host prune --build-host <user>@<host>` removes the ones whose git branch is gone from the remote. jetbridge sets no cache size: the project's `COMPILATION_CACHE_LIMIT_SIZE` or `COMPILATION_CACHE_LIMIT_PERCENT` applies, else Xcode's default.
 
-Deleting anything is a dry run by default — `bundles rm` and `bundles prune` print the plan and stop until you pass `-y`. Apple restores nothing.
+Deleting anything is a dry run by default — `bundles rm`, `bundles prune` and `host prune` print the plan and stop until you pass `-y`. Apple restores nothing.
 
 ## Variants
 
@@ -138,7 +139,7 @@ No terminal means no questions: jetbridge falls back to the flag-driven path and
 jetbridge init --yes --scheme Acme --team-id ABCDE12345 | cat
 ```
 
-`--yes` supplies consent: to writing the config, and to a deletion in `bundles rm` / `bundles prune`. If you are on a terminal and want the unattended path anyway, `CI=1` and `JETBRIDGE_NON_INTERACTIVE=1` both force it — neither is ever required.
+`--yes` supplies consent: to writing the config, and to a deletion in `bundles rm` / `bundles prune` / `host prune`. If you are on a terminal and want the unattended path anyway, `CI=1` and `JETBRIDGE_NON_INTERACTIVE=1` both force it — neither is ever required.
 
 ## JSON output
 

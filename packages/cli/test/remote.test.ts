@@ -9,12 +9,14 @@ import {
   SHARED_CACHE_SETTINGS,
   hostBuildArgs,
   includeRules,
+  pruneHostTrees,
   signedEntitlements,
   sshOptions,
   syncedFiles,
 } from '../src/remote.js';
 import { testConfig } from './helpers/config.js';
-import { fakeBoundary } from './helpers/fake-boundary.js';
+import { fakeBoundary, type FakeBoundary, type StubbedCommand } from './helpers/fake-boundary.js';
+import { IN_REPO, lsRemote } from './helpers/git.js';
 
 const project = projectFrom('/w/jetbridge.config.json', testConfig());
 
@@ -125,5 +127,60 @@ describe('sshOptions', () => {
       '-o',
       'IdentitiesOnly=yes',
     ]);
+  });
+});
+
+describe('pruneHostTrees', () => {
+  const buildHost = { host: 'builder@mac' };
+  const folder = `.jetbridge/builds/${project.config.project.baseBundleId}`;
+  const rm = (slug: string) => `rm -rf -- '${folder}/${slug}'`;
+  const onHost = (trees: string[], listing: Partial<StubbedCommand> = {}) =>
+    fakeBoundary({
+      commands: [
+        IN_REPO,
+        { match: ['git', 'ls-remote'], stdout: lsRemote(['main', 'wave']) },
+        ...trees.map((slug) => ({ match: ['ssh', buildHost.host, rm(slug)] })),
+        {
+          match: ['ssh', buildHost.host],
+          stdout: trees.map((slug) => `./${slug}\n`).join(''),
+          ...listing,
+        },
+      ],
+    });
+  const removals = (boundary: FakeBoundary) =>
+    boundary.calls.filter((call) => call.args.some((arg) => arg.startsWith('rm ')));
+
+  it('is a dry run by default', async () => {
+    const boundary = onHost(['wave', 'old']);
+    await expect(pruneHostTrees(boundary, project, buildHost)).resolves.toEqual({
+      slugs: ['old'],
+      dryRun: true,
+    });
+    expect(removals(boundary)).toEqual([]);
+  });
+
+  it('removes only the trees whose branch is gone, never a folder not named like a variant', async () => {
+    const boundary = onHost(['wave', 'old', 'Notes.d']);
+    await pruneHostTrees(boundary, project, buildHost, { yes: true });
+    expect(removals(boundary).map((call) => call.args.at(-1))).toEqual([rm('old')]);
+  });
+
+  it('sends nothing to the host when the git remote is unreachable', async () => {
+    const boundary = fakeBoundary({
+      commands: [IN_REPO, { match: ['git', 'ls-remote'], code: 128, stderr: 'no network' }],
+      defaultCommandResult: { code: 0 },
+    });
+    await expect(pruneHostTrees(boundary, project, buildHost, { yes: true })).rejects.toThrow(
+      /could not reach the git remote/,
+    );
+    expect(boundary.calls.filter((call) => call.command === 'ssh')).toEqual([]);
+  });
+
+  it('deletes nothing when the host cannot be listed', async () => {
+    const boundary = onHost(['old'], { code: 255, stdout: '', stderr: 'Connection refused' });
+    await expect(pruneHostTrees(boundary, project, buildHost, { yes: true })).rejects.toThrow(
+      /nothing was deleted/,
+    );
+    expect(removals(boundary)).toEqual([]);
   });
 });

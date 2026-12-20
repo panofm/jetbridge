@@ -466,7 +466,11 @@ export async function removeBundles(
  * ever fetched is still alive, and reading it as dead would delete a colleague's
  * variant.
  */
-export async function liveBranchSlugs(boundary: Boundary, project: Project): Promise<Set<string>> {
+export async function liveBranchSlugs(
+  boundary: Boundary,
+  project: Project,
+  byName = 'jetbridge bundles rm <slug>',
+): Promise<Set<string>> {
   const inRepo = await boundary.exec.run('git', ['rev-parse', '--is-inside-work-tree'], {
     cwd: project.root,
     allowFail: true,
@@ -476,7 +480,7 @@ export async function liveBranchSlugs(boundary: Boundary, project: Project): Pro
   if (!inRepo.ok || inRepo.stdout.trim() !== 'true') {
     fail(
       'prune decides what is stale from the branches on the remote, and this is not a git ' +
-        'checkout.\n  Remove them by name instead: `jetbridge bundles rm <slug>`.',
+        `checkout.\n  Remove them by name instead: \`${byName}\`.`,
     );
   }
 
@@ -494,7 +498,7 @@ export async function liveBranchSlugs(boundary: Boundary, project: Project): Pro
     fail(
       'could not reach the git remote, so prune cannot tell which branches are gone.\n' +
         `  ${(remote.stderr || remote.stdout).trim().split('\n').slice(-3).join('\n  ')}\n` +
-        '  Nothing was deleted. Reconnect and re-run, or name them with `bundles rm <slug>`.',
+        `  Nothing was deleted. Reconnect and re-run, or remove them by name: \`${byName}\`.`,
     );
   }
 

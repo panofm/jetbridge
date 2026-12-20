@@ -294,7 +294,7 @@ describe.skipIf(!built)('the built CLI', { timeout: SPAWN_BUDGET_MS }, () => {
   it('lists every command in the root help', async () => {
     const result = await cli('--help');
     expect(result.code).toBe(0);
-    for (const command of ['init', 'install', 'link', 'bundles', 'reindex']) {
+    for (const command of ['init', 'install', 'link', 'bundles', 'host', 'reindex']) {
       expect(result.output).toContain(command);
     }
   });

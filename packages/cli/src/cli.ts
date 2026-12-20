@@ -18,7 +18,7 @@ import { JetbridgeError, fail, loadProject, type Project } from './project.js';
 import { simInstall } from './sim.js';
 import { assertSingleSegment, displayNameFor, sanitizeName, sanitizeSuffix } from './variant.js';
 import { branchSuffix } from './git.js';
-import type { BuildHost } from './remote.js';
+import { pruneHostTrees, type BuildHost } from './remote.js';
 import { wiredInstall } from './wired.js';
 
 interface VariantOptions {
@@ -73,6 +73,16 @@ function buildHostOf(
   if (!boundary.fs.exists(key)) fail(`--build-host-ssh-key: no file at ${key}`);
   return { host: options.buildHost, key, shared };
 }
+
+/** The flags that reach a build host: `install` builds there, `host prune` cleans up after it. */
+const withBuildHost = (command: Command, hostHelp: string): Command =>
+  command
+    .option('--build-host <ssh-destination>', hostHelp, process.env.JETBRIDGE_BUILD_HOST)
+    .option(
+      '--build-host-ssh-key <path>',
+      'private SSH key for --build-host; without it, ssh uses ~/.ssh/config and the ssh agent',
+      process.env.JETBRIDGE_BUILD_HOST_SSH_KEY,
+    );
 
 const program = new Command();
 
@@ -230,29 +240,22 @@ function resolveDestination(options: { device?: string | boolean; simulator?: st
   };
 }
 
-machine(program.command('install'))
-  .description('build and install — on a simulator by default, or over the cable with --device')
-  .option(SUFFIX_FLAG, SUFFIX_HELP, parseSuffix)
-  .option(NAME_FLAG, NAME_HELP, parseName)
-  .option('-d, --device [id]', 'install over the cable; give an id to pick one device')
-  .option('--simulator [name]', 'install on a simulator (the default); give a name or udid')
-  // `--configuration`, not `--config`: Xcode's own word, and one keystroke
-  // from the root `--config-file` is two meanings of "config" too close together.
-  .option('-c, --configuration <name>', 'build configuration')
-  .option('--clean', 'wipe cached DerivedData first')
-  .option('--reprovision', 'bypass the profile cache and provision fresh (--device only)')
-  .option('--verbose', 'stream the whole xcodebuild log instead of the quiet one')
-  .option('--derived-data <path>', 'build here instead of the per-variant cache')
-  .option(
-    '--build-host <ssh-destination>',
-    'compile on another Mac over ssh (user@host or a ~/.ssh/config alias), then sign and install from this Mac; needs --device and --suffix',
-    process.env.JETBRIDGE_BUILD_HOST,
-  )
-  .option(
-    '--build-host-ssh-key <path>',
-    'private SSH key for --build-host; without it, ssh uses ~/.ssh/config and the ssh agent',
-    process.env.JETBRIDGE_BUILD_HOST_SSH_KEY,
-  )
+withBuildHost(
+  machine(program.command('install'))
+    .description('build and install — on a simulator by default, or over the cable with --device')
+    .option(SUFFIX_FLAG, SUFFIX_HELP, parseSuffix)
+    .option(NAME_FLAG, NAME_HELP, parseName)
+    .option('-d, --device [id]', 'install over the cable; give an id to pick one device')
+    .option('--simulator [name]', 'install on a simulator (the default); give a name or udid')
+    // `--configuration`, not `--config`: Xcode's own word, and one keystroke
+    // from the root `--config-file` is two meanings of "config" too close together.
+    .option('-c, --configuration <name>', 'build configuration')
+    .option('--clean', 'wipe cached DerivedData first')
+    .option('--reprovision', 'bypass the profile cache and provision fresh (--device only)')
+    .option('--verbose', 'stream the whole xcodebuild log instead of the quiet one')
+    .option('--derived-data <path>', 'build here instead of the per-variant cache'),
+  'compile on another Mac over ssh (user@host or a ~/.ssh/config alias), then sign and install from this Mac; needs --device and --suffix',
+)
   .option(
     '--build-host-shared',
     "on --build-host, share one compilation cache across every variant's tree and everyone who builds as the same host user",
@@ -375,6 +378,23 @@ machine(bundles.command('prune'))
   .action(async (options: { yes?: boolean }) => {
     const { boundary, project } = open();
     await pruneBundles(boundary, project, { yes: Boolean(options.yes) });
+  });
+
+/** This project's build trees on a --build-host Mac, in the same noun-first shape as `bundles`. */
+const host = machine(
+  program.command('host').description("this project's build trees on a --build-host Mac"),
+);
+
+withBuildHost(machine(host.command('prune')), 'the build Mac: user@host or a ~/.ssh/config alias')
+  .description(
+    "remove this project's trees on the build host whose git branch is gone from the remote (a build running in one fails)",
+  )
+  .option('-y, --yes', 'actually delete (without this, the plan is printed and nothing changes)')
+  .action(async (options: { buildHost?: string; buildHostSshKey?: string; yes?: boolean }) => {
+    const { boundary, project } = open();
+    const buildHost = buildHostOf(boundary, options);
+    if (!buildHost) fail('host prune needs --build-host <ssh-destination>');
+    await pruneHostTrees(boundary, project, buildHost, { yes: Boolean(options.yes) });
   });
 
 /**

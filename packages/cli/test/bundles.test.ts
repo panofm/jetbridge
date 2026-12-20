@@ -32,6 +32,7 @@ import {
   type StubbedRequest,
 } from './helpers/fake-boundary.js';
 import { testConfig } from './helpers/config.js';
+import { IN_REPO, lsRemote } from './helpers/git.js';
 import { PROJECT_FILES } from './helpers/pbxproj.js';
 
 const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -80,15 +81,6 @@ const ACCOUNT_PROFILES: RegisteredProfile[] = [
 const asAscRows = (rows: Array<{ id: string; [key: string]: unknown }>) => ({
   data: rows.map(({ id, ...attributes }) => ({ id, type: 'x', attributes })),
 });
-
-/** `git ls-remote --heads origin` output for the given branch names. */
-const lsRemote = (branches: string[]): string =>
-  branches.map((branch, index) => `${String(index).repeat(40)}\trefs/heads/${branch}`).join('\n');
-
-const IN_REPO: StubbedCommand = {
-  match: ['git', 'rev-parse', '--is-inside-work-tree'],
-  stdout: 'true\n',
-};
 
 interface AccountOptions {
   requests?: StubbedRequest[];
