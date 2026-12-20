@@ -51,7 +51,6 @@ describe('SHARED_CACHE_SETTINGS', () => {
     expect(run.stdout.trim().split('\n')).toEqual([
       'COMPILATION_CACHE_ENABLE_CACHING=YES',
       'COMPILATION_CACHE_CAS_PATH=/home/builder/.jetbridge/cache',
-      'COMPILATION_CACHE_LIMIT_SIZE=5G',
       'SWIFT_ENABLE_PREFIX_MAPPING=YES',
       'CLANG_ENABLE_PREFIX_MAPPING=YES',
       `SWIFT_OTHER_PREFIX_MAPPINGS=${tree}/src=/^src ${tree}/DD=/^dd`,

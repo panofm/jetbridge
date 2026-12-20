@@ -255,7 +255,7 @@ machine(program.command('install'))
   )
   .option(
     '--build-host-shared',
-    "on --build-host, share one compilation cache across every variant's tree and everyone who builds as the same host user, and prune trees idle for a week",
+    "on --build-host, share one compilation cache across every variant's tree and everyone who builds as the same host user",
     Boolean(process.env.JETBRIDGE_BUILD_HOST_SHARED),
   )
   .action(async (options) => {

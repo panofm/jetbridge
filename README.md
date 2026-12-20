@@ -54,7 +54,7 @@ To compile on another Mac and install from this one:
 
 Before it copies files, jetbridge checks the build Mac for ssh access, Xcode, the iOS platform, free space and rsync, and stops with the reason. The build Mac compiles with signing off and gets no keys or credentials. This Mac signs and installs.
 
-Each variant builds in its own tree on the build Mac, so a new variant starts cold. With `--build-host-shared`, every tree uses one Xcode compilation cache (`~/.jetbridge/cache`, about 5 GB per generation), so a new variant or a teammate's build compiles from it instead of from scratch, and builds still run side by side. It also deletes the project's trees that no build used for a week: one rebuilds from the cache. Give your team one build account on the host to share that cache.
+Each variant builds in its own tree on the build Mac (`~/.jetbridge/builds/<baseBundleId>/<suffix>`), so a new variant starts cold. With `--build-host-shared`, every tree uses one Xcode compilation cache (`~/.jetbridge/cache`), so a new variant or a teammate's build compiles from it instead of from scratch, and builds still run side by side. Give your team one build account on the host to share that cache. jetbridge deletes no trees and sets no cache size: the project's `COMPILATION_CACHE_LIMIT_SIZE` or `COMPILATION_CACHE_LIMIT_PERCENT` applies, else Xcode's default.
 
 Deleting anything is a dry run by default — `bundles rm` and `bundles prune` print the plan and stop until you pass `-y`. Apple restores nothing.
 

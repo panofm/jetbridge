@@ -22,13 +22,9 @@ const HostOutput = z.object({ scheme: Settings, all: Settings });
 
 const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
 
-/** Where a project's variants build on the host, relative to the host's home: one tree each. */
-const hostProjectDirectory = (project: Project): string =>
-  `.jetbridge/builds/${project.config.project.baseBundleId}`;
-
 /** Where a variant builds on the host, relative to the host's home. */
 export const hostDirectory = (project: Project, suffix: string): string =>
-  `${hostProjectDirectory(project)}/${suffix}`;
+  `.jetbridge/builds/${project.config.project.baseBundleId}/${suffix}`;
 
 /**
  * The files the host needs: everything git does not ignore, plus the ignored
@@ -110,7 +106,7 @@ export interface BuildHost {
   host: string;
   /** A private key for this host only; otherwise ssh's own configuration decides. */
   key?: string;
-  /** Every variant's tree on the host uses one compilation cache; idle trees are pruned. */
+  /** Every variant's tree on the host uses one compilation cache. */
   shared?: boolean;
 }
 
@@ -129,12 +125,6 @@ export DEVELOPER_DIR="$app/Contents/Developer" PATH="/opt/homebrew/bin:$PATH"`;
 /** A build needs this much free space on the host: DerivedData for one variant, with packages. */
 export const HOST_FREE_GB = 20;
 
-/** A shared cache keeps a pruned tree cheap: a new tree builds from it in a fraction of a cold build. */
-export const SHARED_TREE_IDLE_DAYS = 7;
-
-/** Past this, Xcode starts a new cache generation and drops the oldest, so the cache stays near twice it. */
-export const SHARED_CACHE_LIMIT = '5G';
-
 /**
  * Build settings that point a tree at the host's one compilation cache, run from the tree's
  * `src`. Each tree maps its own source and DerivedData paths to fixed names: without that, a
@@ -143,7 +133,6 @@ export const SHARED_CACHE_LIMIT = '5G';
 export const SHARED_CACHE_SETTINGS = [
   'COMPILATION_CACHE_ENABLE_CACHING=YES',
   '"COMPILATION_CACHE_CAS_PATH=$HOME/.jetbridge/cache"',
-  `COMPILATION_CACHE_LIMIT_SIZE=${SHARED_CACHE_LIMIT}`,
   'SWIFT_ENABLE_PREFIX_MAPPING=YES',
   'CLANG_ENABLE_PREFIX_MAPPING=YES',
   '"SWIFT_OTHER_PREFIX_MAPPINGS=$PWD=/^src $(dirname "$PWD")/DD=/^dd"',
@@ -151,23 +140,14 @@ export const SHARED_CACHE_SETTINGS = [
 ].join(' ');
 
 /** What the host must have before anything is copied to it; prints the Xcode it will use. */
-export const preflightScript = (project: Project, suffix: string, shared = false): string => {
-  const directory = hostDirectory(project, suffix);
-  return `set -e
+export const preflightScript = (directory: string): string => `set -e
 ${SELECT_XCODE}
 xcodebuild -showsdks 2>/dev/null | grep -q -- '-sdk iphoneos' || { echo "$app has no iOS platform: run xcodebuild -downloadPlatform iOS there" >&2; exit 1; }
 free=$(df -k "$HOME" | awk 'NR==2 {print $4}')
 [ "$free" -ge ${HOST_FREE_GB * 1024 * 1024} ] || { echo "only $((free / 1048576)) GB free in $HOME; a build needs ${HOST_FREE_GB} GB" >&2; exit 1; }
 command -v rsync >/dev/null || { echo "rsync is not installed" >&2; exit 1; }
-mkdir -p ${quote(`${directory}/src`)}${
-    shared
-      ? `
-touch ${quote(directory)}
-find ${quote(hostProjectDirectory(project))} -mindepth 1 -maxdepth 1 -type d -mtime +${SHARED_TREE_IDLE_DAYS} -exec rm -rf {} +`
-      : ''
-  }
+mkdir -p ${quote(`${directory}/src`)}
 basename "$app"`;
-};
 
 /** Build on the host, bring the app back, sign it here; returns the local `.app`. */
 export async function hostBuild(
@@ -186,7 +166,7 @@ export async function hostBuild(
   const rsyncShell = ['ssh', ...options].map(quote).join(' ');
 
   await report.run('host', `checked ${host}`, async (step) => {
-    const checked = await ssh(preflightScript(project, request.suffix, buildHost.shared));
+    const checked = await ssh(preflightScript(directory));
     const reason = checked.stderr.trim().split('\n').slice(-5).join('\n');
     // ssh exits 255 for its own failures; the script's checks exit 1.
     if (checked.code === 255) {
