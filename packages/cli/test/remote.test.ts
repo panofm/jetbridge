@@ -1,9 +1,13 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { BuildRequest } from '../src/build.js';
 import { projectFrom } from '../src/project.js';
 import {
+  SHARED_CACHE_SETTINGS,
   hostBuildArgs,
-  hostBuildScript,
   includeRules,
   signedEntitlements,
   sshOptions,
@@ -33,20 +37,26 @@ describe('hostBuildArgs', () => {
   });
 });
 
-describe('hostBuildScript', () => {
-  it('copies an upload into the shared tree by content, never by file time', () => {
-    // Each checkout stamps its files with its own times; Xcode recompiles a file whose time changed.
-    const script = hostBuildScript({
-      directory: '.jetbridge/host/io.acme.app',
-      variant: 'wave',
-      owner: 'dev (wave)',
-      configuration: 'Debug',
-      build: 'xcodebuild',
-      settings: 'true',
+describe('SHARED_CACHE_SETTINGS', () => {
+  it("expands, in the host's shell, to whole settings that map this tree's own paths", () => {
+    // A mapping split into two arguments, or left unexpanded, keeps the tree's path in every
+    // cache key, so no other tree ever hits: the build still succeeds, just cold.
+    const tree = realpathSync(mkdtempSync(join(tmpdir(), 'jetbridge-tree-')));
+    mkdirSync(join(tree, 'src'));
+    const run = spawnSync('sh', ['-c', `printf '%s\\n' ${SHARED_CACHE_SETTINGS}`], {
+      cwd: join(tree, 'src'),
+      env: { HOME: '/home/builder', PATH: process.env.PATH },
+      encoding: 'utf8',
     });
-    const copy = script.split('\n').find((line) => line.startsWith('rsync'));
-    expect(copy).toMatch(/^rsync -\w*c\w* /);
-    expect(copy).not.toMatch(/^rsync -\w*[at]/);
+    expect(run.stdout.trim().split('\n')).toEqual([
+      'COMPILATION_CACHE_ENABLE_CACHING=YES',
+      'COMPILATION_CACHE_CAS_PATH=/home/builder/.jetbridge/cache',
+      'COMPILATION_CACHE_LIMIT_SIZE=5G',
+      'SWIFT_ENABLE_PREFIX_MAPPING=YES',
+      'CLANG_ENABLE_PREFIX_MAPPING=YES',
+      `SWIFT_OTHER_PREFIX_MAPPINGS=${tree}/src=/^src ${tree}/DD=/^dd`,
+      `CLANG_OTHER_PREFIX_MAPPINGS=${tree}/src=/^src ${tree}/DD=/^dd`,
+    ]);
   });
 });
 
