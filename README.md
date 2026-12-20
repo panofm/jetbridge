@@ -53,6 +53,8 @@ To compile on another Mac and install from this one:
 
 Before it copies files, jetbridge checks the build Mac for ssh access, Xcode, the iOS platform, free space and rsync, and stops with the reason. The build Mac compiles with signing off and gets no keys or credentials. This Mac signs and installs.
 
+Every variant, and everyone who builds as the same host user, shares one source tree and one DerivedData on the build Mac, so a new variant or a teammate's build starts warm. One build runs there at a time; the next waits and says whose build it waits for. Give your team one build account on the host to share that cache.
+
 Deleting anything is a dry run by default — `bundles rm` and `bundles prune` print the plan and stop until you pass `-y`. Apple restores nothing.
 
 ## Variants

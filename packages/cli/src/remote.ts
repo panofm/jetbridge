@@ -22,9 +22,61 @@ const HostOutput = z.object({ scheme: Settings, all: Settings });
 
 const quote = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
 
-/** Where a variant builds on the host, relative to the host's home. */
-export const hostDirectory = (project: Project, suffix: string): string =>
-  `.jetbridge/builds/${project.config.project.baseBundleId}/${suffix}`;
+/**
+ * Where a project builds on the host, relative to the host's home. Every variant, and everyone
+ * who builds there, shares one source tree and one DerivedData: a tree last built from another
+ * path recompiles every Swift file, so a tree per variant made every new variant a cold build.
+ */
+export const hostDirectory = (project: Project): string =>
+  `.jetbridge/host/${project.config.project.baseBundleId}`;
+
+/** A variant's own folder on the host, where its upload and its built app wait outside the lock. */
+const variantFolder = (suffix: string): string => suffix || '_';
+
+/** One build at a time in the shared tree; a lock whose holder died is taken over. */
+const LOCK_WAIT_SECONDS = 45 * 60;
+
+/**
+ * The host's side of a build, run in the project's host directory: wait for the shared tree,
+ * copy the variant's upload into it by content, build, and set the app aside for the pull.
+ * The copy compares content, never times: each person's checkout stamps its files with its own
+ * times, and Xcode would recompile every file whose time changed.
+ */
+export function hostBuildScript(options: {
+  directory: string;
+  variant: string;
+  owner: string;
+  configuration: string;
+  build: string;
+  settings: string;
+}): string {
+  const upload = quote(`upload/${options.variant}/`);
+  const out = quote(`out/${options.variant}`);
+  const products = quote(`DD/Build/Products/${options.configuration}-iphoneos`);
+  return `set -e
+${SELECT_XCODE}
+cd ${quote(options.directory)}
+waited=0
+until shlock -f lock -p $$; do
+  [ "$waited" -gt 0 ] || echo "waiting for $(cat lock.owner 2>/dev/null || echo another build) to finish building here" >&2
+  [ "$waited" -lt ${LOCK_WAIT_SECONDS} ] || { echo "gave up after ${LOCK_WAIT_SECONDS / 60} minutes waiting for $(cat lock.owner 2>/dev/null || echo another build)" >&2; exit 1; }
+  sleep 2
+  waited=$((waited + 2))
+done
+root=$(pwd)
+trap 'rm -f "$root/lock" "$root/lock.owner"' EXIT
+trap 'exit 1' HUP INT TERM PIPE
+printf '%s\\n' ${quote(options.owner)} > lock.owner
+mkdir -p src
+rsync -rlpc --delete ${upload} src/
+cd src
+${options.build} 1>&2
+${options.settings}
+cd ..
+rm -rf ${out}
+mkdir -p ${out}
+find ${products} -maxdepth 1 -name '*.app' -exec cp -cR {} ${out}/ \\;`;
+}
 
 /**
  * The files the host needs: everything git does not ignore, plus the ignored
@@ -120,17 +172,18 @@ const SELECT_XCODE = `app=$(for app in /Applications/Xcode*.app; do echo "$(defa
 [ -n "$app" ] || { echo "no Xcode in /Applications" >&2; exit 1; }
 export DEVELOPER_DIR="$app/Contents/Developer" PATH="/opt/homebrew/bin:$PATH"`;
 
-/** A build needs this much free space on the host: DerivedData for one variant, with packages. */
+/** A build needs this much free space on the host: the shared DerivedData, with packages. */
 export const HOST_FREE_GB = 20;
 
 /** What the host must have before anything is copied to it; prints the Xcode it will use. */
-export const preflightScript = (directory: string): string => `set -e
+export const preflightScript = (directory: string, variant: string): string => `set -e
 ${SELECT_XCODE}
 xcodebuild -showsdks 2>/dev/null | grep -q -- '-sdk iphoneos' || { echo "$app has no iOS platform: run xcodebuild -downloadPlatform iOS there" >&2; exit 1; }
 free=$(df -k "$HOME" | awk 'NR==2 {print $4}')
 [ "$free" -ge ${HOST_FREE_GB * 1024 * 1024} ] || { echo "only $((free / 1048576)) GB free in $HOME; a build needs ${HOST_FREE_GB} GB" >&2; exit 1; }
 command -v rsync >/dev/null || { echo "rsync is not installed" >&2; exit 1; }
-mkdir -p ${quote(`${directory}/src`)}
+command -v shlock >/dev/null || { echo "shlock is not installed" >&2; exit 1; }
+mkdir -p ${quote(`${directory}/upload/${variant}`)}
 basename "$app"`;
 
 /** Build on the host, bring the app back, sign it here; returns the local `.app`. */
@@ -143,14 +196,15 @@ export async function hostBuild(
 ): Promise<string> {
   const { report } = boundary;
   const { host } = buildHost;
-  const directory = hostDirectory(project, request.suffix);
+  const directory = hostDirectory(project);
+  const variant = variantFolder(request.suffix);
   const options = sshOptions(buildHost);
   const ssh = (script: string) =>
     boundary.exec.run('ssh', [...options, host, script], { allowFail: true });
   const rsyncShell = ['ssh', ...options].map(quote).join(' ');
 
   await report.run('host', `checked ${host}`, async (step) => {
-    const checked = await ssh(preflightScript(directory));
+    const checked = await ssh(preflightScript(directory, variant));
     const reason = checked.stderr.trim().split('\n').slice(-5).join('\n');
     // ssh exits 255 for its own failures; the script's checks exit 1.
     if (checked.code === 255) {
@@ -177,7 +231,7 @@ export async function hostBuild(
         `--include-from=${rules}`,
         '--exclude=*',
         `${project.root}/`,
-        `${host}:${directory}/src/`,
+        `${host}:${directory}/upload/${variant}/`,
       ],
       { allowFail: true },
     );
@@ -193,13 +247,16 @@ export async function hostBuild(
   ]
     .map(quote)
     .join(' ');
-  const script = `set -e
-${SELECT_XCODE}
-cd ${quote(`${directory}/src`)}
-xcodebuild ${hostBuildArgs(project, request).map(quote).join(' ')} 1>&2
-printf '{"scheme":'; xcodebuild -showBuildSettings -json ${target} -scheme ${quote(project.config.project.scheme)} ${overrides} -sdk iphoneos
+  const script = hostBuildScript({
+    directory,
+    variant,
+    owner: `${boundary.env('USER') ?? 'someone'} (${request.suffix || 'no suffix'})`,
+    configuration: request.configuration,
+    build: `xcodebuild ${hostBuildArgs(project, request).map(quote).join(' ')}`,
+    settings: `printf '{"scheme":'; xcodebuild -showBuildSettings -json ${target} -scheme ${quote(project.config.project.scheme)} ${overrides} -sdk iphoneos
 printf ',"all":'; xcodebuild -showBuildSettings -json ${target} -alltargets ${overrides} -sdk iphoneos
-printf '}'`;
+printf '}'`,
+  });
   const settings = await report.run('build', `built on ${host}`, async () => {
     const result = await ssh(script);
     if (!result.ok)
@@ -223,7 +280,7 @@ printf '}'`;
         '-e',
         rsyncShell,
         '--delete',
-        `${host}:${directory}/DD/Build/Products/${request.configuration}-iphoneos/${app}`,
+        `${host}:${directory}/out/${variant}/${app}`,
         join(local, '..'),
       ],
       { allowFail: true },

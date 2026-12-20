@@ -3,6 +3,7 @@ import type { BuildRequest } from '../src/build.js';
 import { projectFrom } from '../src/project.js';
 import {
   hostBuildArgs,
+  hostBuildScript,
   includeRules,
   signedEntitlements,
   sshOptions,
@@ -29,6 +30,23 @@ describe('hostBuildArgs', () => {
     expect(args).not.toMatch(
       /authenticationKey|allowProvisioningUpdates|JETBRIDGE_PROFILE|\/home\/dev/,
     );
+  });
+});
+
+describe('hostBuildScript', () => {
+  it('copies an upload into the shared tree by content, never by file time', () => {
+    // Each checkout stamps its files with its own times; Xcode recompiles a file whose time changed.
+    const script = hostBuildScript({
+      directory: '.jetbridge/host/io.acme.app',
+      variant: 'wave',
+      owner: 'dev (wave)',
+      configuration: 'Debug',
+      build: 'xcodebuild',
+      settings: 'true',
+    });
+    const copy = script.split('\n').find((line) => line.startsWith('rsync'));
+    expect(copy).toMatch(/^rsync -\w*c\w* /);
+    expect(copy).not.toMatch(/^rsync -\w*[at]/);
   });
 });
 
