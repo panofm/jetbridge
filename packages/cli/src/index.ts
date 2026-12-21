@@ -60,7 +60,8 @@ export { otaInstall, reindex } from './ota.js';
 export type { OtaOptions, OtaResult } from './ota.js';
 
 export { listBundles, provisionBundles, pruneBundles, removeBundles } from './bundles.js';
-export type { RegisteredVariant, RemovalResult, VariantRecord } from './bundles.js';
+export type { RegisteredVariant, VariantRecord } from './bundles.js';
+export type { RemovalResult } from './removal.js';
 
 export { runInit } from './init.js';
 export type { InitOptions, InitResult } from './init.js';

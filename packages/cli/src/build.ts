@@ -8,7 +8,7 @@
 import { join } from 'node:path';
 import { z } from 'zod';
 import { localCredentials } from './asc.js';
-import type { Boundary, CommandResult } from './boundary.js';
+import { outputTail, type Boundary, type CommandResult } from './boundary.js';
 import { resolveTargets } from './bundle-ids.js';
 import type { Config } from './config.js';
 import type { GitStamp } from './git.js';
@@ -270,7 +270,7 @@ export async function runHook(
       ...(env ? { env } : {}),
     });
     if (!result.ok) {
-      const tail = (result.stderr || result.stdout).trim().split('\n').slice(-20).join('\n');
+      const tail = outputTail(result, 20);
       fail(
         `the ${which} hook failed (exit ${result.code}): ${command}` + (tail ? `\n${tail}` : ''),
       );

@@ -24,10 +24,18 @@ import {
   type AscResource,
   type AscResponse,
 } from './asc.js';
-import type { Boundary } from './boundary.js';
+import { outputTail, type Boundary } from './boundary.js';
 import { resolveTargets, type ResolvedTarget } from './bundle-ids.js';
 import { labelPrefixFor, type Config } from './config.js';
 import { fail, type Project } from './project.js';
+import { formatTable } from './reporter.js';
+import {
+  executeRemoval,
+  requireNames,
+  selectNamed,
+  type RemovalKind,
+  type RemovalResult,
+} from './removal.js';
 import { provisionVariant, type ProvisionedProfile } from './provision.js';
 import { sanitizeSuffix } from './variant.js';
 
@@ -254,26 +262,17 @@ export const toRecords = (variants: RegisteredVariant[]): VariantRecord[] =>
 
 const COLUMNS = ['SLUG', 'BUNDLE ID', 'PROFILES', 'CREATED'] as const;
 
-/**
- * One line per variant, columns padded to the widest cell. The header is always
- * printed, even with nothing to list, so a script can parse the shape of the
- * output without special-casing "empty".
- */
+/** One line per variant, under a header that is printed even with nothing to list. */
 export function renderTable(variants: RegisteredVariant[]): string {
-  const rows = variants.map((variant) => [
-    variant.suffix,
-    variant.app.identifier,
-    String(variant.profiles.length),
-    firstSeen(variant),
-  ]);
-  const widths = COLUMNS.map((heading, column) =>
-    Math.max(heading.length, ...rows.map((row) => row[column]!.length), 0),
+  return formatTable(
+    COLUMNS,
+    variants.map((variant) => [
+      variant.suffix,
+      variant.app.identifier,
+      String(variant.profiles.length),
+      firstSeen(variant),
+    ]),
   );
-  const line = (cells: readonly string[]): string =>
-    cells
-      .map((cell, column) => (column === cells.length - 1 ? cell : cell.padEnd(widths[column]!)))
-      .join('  ');
-  return [line(COLUMNS), ...rows.map(line)].join('\n');
 }
 
 /**
@@ -359,61 +358,48 @@ async function deleteVariant(
   }
 }
 
-export interface RemovalResult {
-  /** Slugs that were, or would have been, removed. */
-  slugs: string[];
-  /** True when nothing was sent — the default. */
-  dryRun: boolean;
-}
+const VARIANTS: RemovalKind = {
+  noun: 'variant',
+  group: 'bundles',
+  listing: 'what is registered',
+};
 
 /** The shared tail of `rm` and `prune`: print the plan, then stop or delete. */
-async function removeSelected(
+function removeSelected(
   boundary: Boundary,
   client: AscClient,
   project: Project,
   selected: Array<{ variant: RegisteredVariant; reason?: string }>,
   yes: boolean,
 ): Promise<RemovalResult> {
-  const report = boundary.report;
-  report.note(
-    yes
-      ? 'deleting from the Apple Developer account:'
-      : 'would delete from the Apple Developer account:',
+  let protectedIds: Set<string> | undefined;
+  return executeRemoval(
+    boundary.report,
+    VARIANTS,
+    {
+      where: 'from the Apple Developer account',
+      items: selected,
+      slug: ({ variant }) => variant.suffix,
+      describe: ({ variant, reason }) => describe(variant, reason).join('\n'),
+      plan: {
+        variants: selected.map(({ variant, reason }) => ({
+          slug: variant.suffix,
+          bundleId: variant.app.identifier,
+          name: variant.app.name,
+          extensions: variant.extensions.map((extension) => extension.identifier),
+          profiles: variant.profiles.map((profile) => profile.name),
+          ...(reason ? { reason } : {}),
+        })),
+      },
+      remove: async ({ variant }, step) => {
+        step.detail(variant.app.identifier);
+        step.data({ slug: variant.suffix, bundleId: variant.app.identifier });
+        protectedIds ??= protectedBundleIds(resolveTargets(boundary, project), project.config);
+        await deleteVariant(boundary, client, project.config, protectedIds, variant);
+      },
+    },
+    yes,
   );
-  for (const { variant, reason } of selected) {
-    report.note(describe(variant, reason).join('\n'));
-  }
-  report.emit('plan', {
-    dryRun: !yes,
-    variants: selected.map(({ variant, reason }) => ({
-      slug: variant.suffix,
-      bundleId: variant.app.identifier,
-      name: variant.app.name,
-      extensions: variant.extensions.map((extension) => extension.identifier),
-      profiles: variant.profiles.map((profile) => profile.name),
-      ...(reason ? { reason } : {}),
-    })),
-  });
-
-  const slugs = selected.map(({ variant }) => variant.suffix);
-  if (!yes) {
-    report.warn(
-      `dry run — nothing was deleted. Re-run with -y to remove ${slugs.length} variant(s).`,
-    );
-    report.done(true, { removed: 0, dryRun: true, slugs });
-    return { slugs, dryRun: true };
-  }
-
-  const protectedIds = protectedBundleIds(resolveTargets(boundary, project), project.config);
-  for (const { variant } of selected) {
-    await report.run('remove', variant.suffix, async (step) => {
-      step.detail(variant.app.identifier);
-      step.data({ slug: variant.suffix, bundleId: variant.app.identifier });
-      await deleteVariant(boundary, client, project.config, protectedIds, variant);
-    });
-  }
-  report.done(true, { removed: slugs.length, dryRun: false, slugs });
-  return { slugs, dryRun: false };
 }
 
 export async function removeBundles(
@@ -421,13 +407,7 @@ export async function removeBundles(
   project: Project,
   options: { suffixes: string[]; yes?: boolean },
 ): Promise<RemovalResult> {
-  if (options.suffixes.length === 0) {
-    fail(
-      'name at least one variant to remove.\n' +
-        '  `jetbridge bundles ls` shows what is registered; `bundles prune` removes the stale ones.',
-    );
-  }
-
+  requireNames(VARIANTS, options.suffixes);
   boundary.report.start({
     command: 'bundles rm',
     data: { slugs: options.suffixes, yes: Boolean(options.yes) },
@@ -435,17 +415,10 @@ export async function removeBundles(
   });
 
   const { client, variants } = await readAccount(boundary, project);
-  const selected = options.suffixes.map((slug) => {
-    const variant = variants.find((candidate) => candidate.suffix === slug);
-    if (!variant) {
-      fail(
-        `no variant "${slug}" is registered — nothing was deleted.\n` +
-          `  Registered: ${variants.map((candidate) => candidate.suffix).join(', ') || '(none)'}`,
-      );
-    }
-    return { variant };
-  });
-
+  const selected = selectNamed(options.suffixes, variants, (variant) => variant.suffix, {
+    what: (slug) => `no variant "${slug}" is registered`,
+    known: 'Registered',
+  }).map((variant) => ({ variant }));
   return removeSelected(boundary, client, project, selected, Boolean(options.yes));
 }
 
@@ -466,7 +439,11 @@ export async function removeBundles(
  * ever fetched is still alive, and reading it as dead would delete a colleague's
  * variant.
  */
-export async function liveBranchSlugs(boundary: Boundary, project: Project): Promise<Set<string>> {
+export async function liveBranchSlugs(
+  boundary: Boundary,
+  project: Project,
+  byName = 'jetbridge bundles rm <slug>',
+): Promise<Set<string>> {
   const inRepo = await boundary.exec.run('git', ['rev-parse', '--is-inside-work-tree'], {
     cwd: project.root,
     allowFail: true,
@@ -476,7 +453,7 @@ export async function liveBranchSlugs(boundary: Boundary, project: Project): Pro
   if (!inRepo.ok || inRepo.stdout.trim() !== 'true') {
     fail(
       'prune decides what is stale from the branches on the remote, and this is not a git ' +
-        'checkout.\n  Remove them by name instead: `jetbridge bundles rm <slug>`.',
+        `checkout.\n  Remove them by name instead: \`${byName}\`.`,
     );
   }
 
@@ -493,8 +470,8 @@ export async function liveBranchSlugs(boundary: Boundary, project: Project): Pro
   if (!remote.ok) {
     fail(
       'could not reach the git remote, so prune cannot tell which branches are gone.\n' +
-        `  ${(remote.stderr || remote.stdout).trim().split('\n').slice(-3).join('\n  ')}\n` +
-        '  Nothing was deleted. Reconnect and re-run, or name them with `bundles rm <slug>`.',
+        `  ${outputTail(remote, 3).replaceAll('\n', '\n  ')}\n` +
+        `  Nothing was deleted. Reconnect and re-run, or remove them by name: \`${byName}\`.`,
     );
   }
 
@@ -543,12 +520,6 @@ export async function pruneBundles(
   boundary.report.note(
     `${variants.length} variant(s) registered, ${kept} with a branch still on the remote.`,
   );
-  if (stale.length === 0) {
-    boundary.report.note('nothing to prune.');
-    boundary.report.done(true, { removed: 0, dryRun: false, slugs: [] });
-    return { slugs: [], dryRun: false };
-  }
-
   return removeSelected(
     boundary,
     client,
