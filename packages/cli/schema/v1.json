@@ -115,7 +115,7 @@
         },
         "exportMethod": {
           "default": "development",
-          "enum": ["development", "ad-hoc", "enterprise"],
+          "enum": ["development", "ad-hoc", "enterprise", "app-store"],
           "type": "string"
         },
         "maxBuilds": {

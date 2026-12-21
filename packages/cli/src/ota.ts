@@ -13,6 +13,17 @@
  * it only as "Cannot connect".
  */
 import { join } from 'node:path';
+import {
+  appStoreArchiveHint,
+  appStoreArchiveSettings,
+  appStoreExportMethod,
+  appStoreSigning,
+  installedXcode,
+  projectBundleIds,
+  provisionAppStore,
+  type AppStoreProfile,
+} from './app-store.js';
+import { requireCredentials } from './asc.js';
 import { fillTemplate, readTemplate } from './assets.js';
 import type { Boundary } from './boundary.js';
 import { resolveTargets, type ResolvedTarget } from './bundle-ids.js';
@@ -53,6 +64,13 @@ import { publisherToken, publishToServer, type PublishedRecord } from './publish
 import { bundleIdFor } from './variant.js';
 import { derivedDataPath, scratchPath } from './wired.js';
 import { assertConfiguration } from './xcodeproject.js';
+import {
+  archivedBundles,
+  assertVersions,
+  ipaBundles,
+  stampArchive,
+  type RequestedVersions,
+} from './versions.js';
 
 /**
  * The profile a signed export needs.
@@ -61,12 +79,14 @@ import { assertConfiguration } from './xcodeproject.js';
  * They differ in the CERTIFICATE they require, which is the whole reason the
  * choice is exposed: a development profile signs with the certificate every
  * developer already has, while ad hoc and in-house need a distribution
- * certificate the team may not have issued.
+ * certificate the team may not have issued. An App Store profile installs on no
+ * device at all.
  */
 const PROFILE_TYPES: Record<OtaConfig['exportMethod'], string> = {
   development: 'IOS_APP_DEVELOPMENT',
   'ad-hoc': 'IOS_APP_ADHOC',
   enterprise: 'IOS_APP_INHOUSE',
+  'app-store': 'IOS_APP_STORE',
 };
 
 const IPA_NAME = 'app.ipa';
@@ -343,6 +363,12 @@ export interface ArchiveRequest {
   profiles: SigningProfiles;
   archivePath: string;
   buildNumber: string;
+  /** `MARKETING_VERSION`; the project's own when absent. */
+  marketingVersion?: string;
+  /** App Store profiles and the distribution identity's SHA-1, scoped per bundle id. */
+  appStore?: { profiles: AppStoreProfile[]; identity: string };
+  /** Let xcodebuild create profiles. Off for an App Store archive. */
+  provisioningUpdates?: boolean;
   /** Drop `-quiet` from the archive, so the whole log streams out. */
   verbose?: boolean;
   /** Decides which signing identity the archive must use. */
@@ -377,19 +403,19 @@ export function archiveArgs(
     '-derivedDataPath',
     request.derivedDataPath,
     `CURRENT_PROJECT_VERSION=${request.buildNumber}`,
+    ...(request.marketingVersion ? [`MARKETING_VERSION=${request.marketingVersion}`] : []),
     ...(request.gitSha ? [`JETBRIDGE_GIT_SHA=${request.gitSha}`] : []),
     ...variantSettings(request.suffix, request.displayName),
     ...signSettings(request.suffix, request.profiles, resolveTargets(boundary, project)),
-    // Deliberately NOT setting CODE_SIGN_IDENTITY here, even though an ad hoc
-    // profile needs a distribution one. A build setting on the xcodebuild
-    // command line applies to EVERY target in the build, including each Swift
-    // package dependency — and they answer with "Signing for
-    // "GoogleUtilities_…" requires a development team", one line per package.
-    // Scoping a setting to a single target is not something a command line can
-    // express, so the identity belongs to the project's own configuration and
-    // `ota.exportMethod` has to agree with it.
-    '-allowProvisioningUpdates',
-    ...authArgs(boundary, config),
+    // A bare CODE_SIGN_IDENTITY here would reach every Swift package target too
+    // ("Signing for "GoogleUtilities_…" requires a development team"). Only the
+    // App Store archive sets it, scoped per bundle id.
+    ...(request.appStore
+      ? appStoreArchiveSettings(request.appStore.profiles, request.appStore.identity)
+      : []),
+    ...(request.provisioningUpdates === false
+      ? []
+      : ['-allowProvisioningUpdates', ...authArgs(boundary, config)]),
     ...(request.verbose ? [] : ['-quiet']),
   ];
 }
@@ -399,12 +425,13 @@ export function archiveArgs(
  * xcodebuild refresh a profile that went stale because a certificate was
  * rotated or a device was registered after it was minted. Without it the export
  * fails with "profile doesn't include signing certificate" and the only fix is
- * Xcode's Organizer by hand.
+ * Xcode's Organizer by hand. An App Store export names every profile, so it
+ * runs without it and xcodebuild cannot create anything on the account.
  */
 export function exportArgs(
   boundary: Boundary,
   config: Config,
-  options: { archivePath: string; exportDir: string; optionsPlist: string },
+  options: ExportPaths & { provisioningUpdates?: boolean },
 ): string[] {
   return [
     '-exportArchive',
@@ -414,10 +441,17 @@ export function exportArgs(
     options.optionsPlist,
     '-exportPath',
     options.exportDir,
-    '-allowProvisioningUpdates',
-    ...authArgs(boundary, config),
+    ...(options.provisioningUpdates === false
+      ? []
+      : ['-allowProvisioningUpdates', ...authArgs(boundary, config)]),
     '-quiet',
   ];
+}
+
+interface ExportPaths {
+  archivePath: string;
+  exportDir: string;
+  optionsPlist: string;
 }
 
 /** The bundle id → profile name map an export plist needs for a variant. */
@@ -476,7 +510,9 @@ async function runArchive(
       const output = `${result.stdout}\n${result.stderr}`;
       fail(
         `xcodebuild archive failed:\n${explainBuildFailure(result.stdout, result.stderr)}` +
-          signingIdentityHint(request.profileType, output),
+          (request.profileType === PROFILE_TYPES['app-store']
+            ? appStoreArchiveHint(output)
+            : signingIdentityHint(request.profileType, output)),
       );
     }
     if (!boundary.fs.exists(request.archivePath)) {
@@ -492,7 +528,7 @@ async function runArchive(
 async function runExport(
   boundary: Boundary,
   project: Project,
-  options: { archivePath: string; exportDir: string; optionsPlist: string },
+  options: ExportPaths & { provisioningUpdates?: boolean },
 ): Promise<string> {
   return boundary.report.run('export', 'exported .ipa', async () => {
     const result = await boundary.exec.run(
@@ -532,6 +568,10 @@ export interface OtaOptions {
   configuration?: string;
   /** Overrides the stamp read from the checkout. */
   gitSha?: string;
+  /** CFBundleShortVersionString for the app and every bundle in it. */
+  marketingVersion?: string;
+  /** CFBundleVersion for the app and every bundle in it. Defaults to the clock. */
+  buildNumber?: string;
   /** Injected by tests. Production uses the AWS SDK client. */
   s3?: S3Factory;
 }
@@ -539,6 +579,7 @@ export interface OtaOptions {
 export interface OtaResult {
   /** The publisher's own id for the build. Empty when publishing to a bucket. */
   publishId: string;
+  /** Empty for an App Store build whose publisher returned none. */
   installUrl: string;
   indexUrl: string;
   manifestUrl: string;
@@ -568,12 +609,18 @@ export async function otaInstall(
   const configuration = options.configuration ?? config.configurations.archive;
   assertConfiguration(boundary, project, configuration);
 
+  const appStore = ota.exportMethod === 'app-store';
+  if (appStore && options.suffix) {
+    fail("an App Store build is the project's own app, never a variant. Drop --suffix.");
+  }
+
   // Before the slow steps: an unset bucket credential must not cost an archive
   // and an export to discover, and a variant entitlements path that points
   // nowhere must not cost a registered bundle id.
   if (ota.publisher) publisherToken(boundary, ota.publisher);
   else credentials(boundary, ota);
   if (options.suffix) assertVariantEntitlements(boundary, project);
+  if (appStore) requireCredentials(boundary, config);
 
   const report = boundary.report;
   await requireToolchain(boundary, project, ['xcodebuild']);
@@ -609,11 +656,16 @@ export async function otaInstall(
           },
       {
         label: 'signing',
-        text: options.suffix
-          ? `${ota.exportMethod} profiles for this variant, from Apple`
-          : `${ota.exportMethod}, against the project's own signing`,
+        text: appStore
+          ? "app-store profiles for the project's own bundle ids, from Apple"
+          : options.suffix
+            ? `${ota.exportMethod} profiles for this variant, from Apple`
+            : `${ota.exportMethod}, against the project's own signing`,
         event: 'signing',
-        data: { decision: options.suffix ? 'provision' : 'project', method: ota.exportMethod },
+        data: {
+          decision: options.suffix || appStore ? 'provision' : 'project',
+          method: ota.exportMethod,
+        },
       },
     ],
   });
@@ -623,10 +675,35 @@ export async function otaInstall(
   boundary.fs.mkdirp(work);
   const archivePath = join(work, `${config.project.scheme}.xcarchive`);
   const exportDir = join(work, 'export');
+  const build = options.buildNumber ?? buildNumber(boundary);
+  // An App Store build always stamps its build number: an extension plist that
+  // spells out its own would otherwise disagree with the app.
+  const requested: RequestedVersions = {
+    ...(options.marketingVersion ? { marketingVersion: options.marketingVersion } : {}),
+    ...(options.buildNumber || appStore ? { buildNumber: build } : {}),
+  };
 
   // Before provisioning, not after: provisioning READS the project to work out
   // each target's bundle id, and it is the step that mutates the Apple account.
   await generateProject(boundary, project);
+
+  // Before the archive, which signs with these profiles; a missing certificate
+  // fails here. An unregistered id is skipped, and fails at export if archived.
+  const appStoreSetup = appStore
+    ? await report.run('provision', 'provisioned', async (step) => {
+        const signing = await appStoreSigning(boundary, project);
+        const made = await provisionAppStore(
+          boundary,
+          signing,
+          projectBundleIds(boundary, project, configuration),
+          { skipUnregistered: true },
+        );
+        step.data({ profiles: made.map((profile) => profile.name) });
+        step.detail(made.map((profile) => profile.name).join(' + ') || 'after the archive');
+        return { signing, made };
+      })
+    : null;
+  const signing = appStoreSetup?.signing ?? null;
 
   // Ad hoc profiles, not development ones: a development profile signs an app
   // that installs down a cable and refuses to install over the air.
@@ -654,14 +731,25 @@ export async function otaInstall(
   const request: ArchiveRequest = {
     configuration,
     suffix: options.suffix,
-    displayName: options.displayName,
+    // An App Store build keeps the project's own name.
+    displayName: appStore ? '' : options.displayName,
     derivedDataPath: derivedDataPath(boundary, options.suffix, options.derivedData),
     profiles,
     archivePath,
-    buildNumber: buildNumber(boundary),
+    buildNumber: build,
+    ...(options.marketingVersion ? { marketingVersion: options.marketingVersion } : {}),
     verbose: options.verbose,
     profileType: PROFILE_TYPES[ota.exportMethod],
     gitSha: options.gitSha ?? stampSetting(stamp),
+    ...(appStoreSetup
+      ? {
+          provisioningUpdates: false,
+          appStore: {
+            profiles: appStoreSetup.made,
+            identity: appStoreSetup.signing.certificate.sha1,
+          },
+        }
+      : {}),
   };
   await withEntitlementSwap(
     boundary,
@@ -670,34 +758,83 @@ export async function otaInstall(
     () => runArchive(boundary, project, request),
   );
 
+  const patched = await stampArchive(boundary, archivePath, requested);
+  if (patched.length > 0) {
+    report.note(`set the version in ${patched.length} Info.plist(s) that spell it out`);
+  }
+
   const optionsPlist = join(work, 'exportOptions.plist');
-  boundary.fs.write(
+  if (signing) {
+    const archived = archivedBundles(boundary, archivePath).map((path) => {
+      const values = readPlistFile(boundary, join(path, 'Info.plist'));
+      const id = values ? plistString(values, 'CFBundleIdentifier', '') : '';
+      if (!id) fail(`could not read the bundle id of ${path}`);
+      return id;
+    });
+    // A bundle the project file does not spell out is found here.
+    if (archived.some((id) => !signing.profiles.has(id))) {
+      await report.run('provision', 'provisioned', () =>
+        provisionAppStore(boundary, signing, archived),
+      );
+    }
+    const made = await provisionAppStore(boundary, signing, archived);
+    boundary.fs.write(
+      optionsPlist,
+      renderExportOptionsPlist({
+        teamId: config.project.teamId,
+        method: appStoreExportMethod(await installedXcode(boundary)),
+        provisioningProfiles: Object.fromEntries(made.map((p) => [p.bundleId, p.uuid])),
+        signingCertificate: signing.certificate.sha1,
+        appStore: true,
+      }),
+    );
+  } else {
+    boundary.fs.write(
+      optionsPlist,
+      renderExportOptionsPlist({
+        teamId: config.project.teamId,
+        method: ota.exportMethod,
+        provisioningProfiles: exportProfileMap(
+          resolveTargets(boundary, project),
+          config,
+          options.suffix,
+          profiles,
+        ),
+      }),
+    );
+  }
+  const ipa = await runExport(boundary, project, {
+    archivePath,
+    exportDir,
     optionsPlist,
-    renderExportOptionsPlist({
-      teamId: config.project.teamId,
-      method: ota.exportMethod,
-      provisioningProfiles: exportProfileMap(
-        resolveTargets(boundary, project),
-        config,
-        options.suffix,
-        profiles,
-      ),
-    }),
-  );
-  const ipa = await runExport(boundary, project, { archivePath, exportDir, optionsPlist });
+    provisioningUpdates: !signing,
+  });
 
   const meta = await archiveMetadata(boundary, project, {
     archivePath,
     suffix: options.suffix,
     configuration,
   });
+  if (appStore || requested.marketingVersion || requested.buildNumber) {
+    const app = assertVersions(await ipaBundles(boundary, ipa, join(work, 'ipa')), requested);
+    // The .ipa is what Apple judges, so the record says what it holds.
+    Object.assign(meta, {
+      bundleId: app.bundleId || meta.bundleId,
+      version: app.version,
+      build: app.build,
+      versionTag: `v${app.version} · build ${app.build}`,
+    });
+  }
   if (meta.dirty) report.warn('the working tree is dirty — this .ipa matches no commit');
 
   await runHook(boundary, project, 'postBuild');
 
   const published = await publish(boundary, project, { ota, ipa, meta, s3: options.s3 });
   await runHook(boundary, project, 'postLink', postLinkEnv(published, stamp));
-  report.done(true, { builds: published.builds, bundleId });
+  report.done(true, {
+    builds: published.builds,
+    bundleId: appStore ? published.record.bundleId : bundleId,
+  });
   return published;
 }
 
@@ -853,6 +990,7 @@ async function publishThroughServer(
     ipaSizeBytes: ipaBytes,
     commitSha: gitStamp(boundary, project.root)?.sha ?? '',
     repository: projectRepository(boundary, project),
+    method: ota.exportMethod,
   };
   const record: BuildRecord = {
     ...sent,
@@ -873,17 +1011,20 @@ async function publishThroughServer(
     });
   });
 
-  await boundary.report.run('verify', 'verified', () =>
-    verifyReachable(boundary, ota, outcome.manifestUrl),
-  );
+  // An App Store build installs on no phone, so there is no manifest to fetch.
+  if (ota.exportMethod !== 'app-store') {
+    await boundary.report.run('verify', 'verified', () =>
+      verifyReachable(boundary, ota, outcome.manifestUrl),
+    );
+  }
 
   const { id: publishId, installUrl, indexUrl, manifestUrl } = outcome;
   const builds = outcome.builds ?? 1;
   boundary.report.emit('link', { publishId, installUrl, indexUrl, manifestUrl, builds });
   boundary.report.note('');
   boundary.report.note(`build    ${publishId}`);
-  boundary.report.note(`install  ${installUrl}`);
-  boundary.report.note(`builds   ${indexUrl}`);
+  if (installUrl) boundary.report.note(`install  ${installUrl}`);
+  if (indexUrl) boundary.report.note(`builds   ${indexUrl}`);
   return { publishId, installUrl, indexUrl, manifestUrl, record, builds };
 }
 

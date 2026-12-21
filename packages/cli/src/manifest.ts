@@ -9,8 +9,6 @@
  * tool this was extracted from had drifted to say `development` under a comment
  * claiming ad hoc.
  */
-import type { OtaConfig } from './config.js';
-
 /**
  * One escaper for both markup languages. The five entities are the intersection
  * of what XML and HTML need, so a display name containing `&` can neither
@@ -101,20 +99,25 @@ export const itmsServicesUrl = (manifestUrl: string): string =>
 
 export interface ExportOptionsInput {
   teamId: string;
-  method: OtaConfig['exportMethod'];
+  /** As `xcodebuild` spells it, which for an App Store export depends on the Xcode. */
+  method: string;
   /**
-   * Bundle id → provisioning profile name, one entry per signed target. Empty
-   * for a plain build, which keeps the project's own automatic signing.
+   * Bundle id → provisioning profile name or UUID, one entry per signed bundle.
+   * Empty for a plain build, which keeps the project's own automatic signing.
    */
   provisioningProfiles?: Record<string, string>;
+  /** SHA-1 of the certificate a manual export signs with. */
+  signingCertificate?: string;
+  /** Keep symbols in the .ipa, and never let Xcode rewrite the build number. */
+  appStore?: boolean;
 }
 
 /**
  * The `-exportOptionsPlist` argument to `xcodebuild -exportArchive`.
  *
- * `method` is written through from the config verbatim. Xcode 16 renamed
- * `ad-hoc` to `release-testing` and still accepts the old spelling with a
- * deprecation warning, so the old one is the value that works on both.
+ * `method` is written through verbatim. Xcode 15.3 renamed `ad-hoc` to
+ * `release-testing` and still accepts the old spelling with a deprecation
+ * warning, so the old one is the value that works on both.
  *
  * A variant signs manually: its profiles were minted minutes ago by the
  * provisioner and automatic signing would pick whatever Xcode already had
@@ -137,6 +140,18 @@ ${profiles
     </dict>`
     : '';
 
+  const appStoreKeys =
+    (input.appStore
+      ? `
+    <key>manageAppVersionAndBuildNumber</key>
+    <false/>`
+      : '') +
+    (input.signingCertificate
+      ? `
+    <key>signingCertificate</key>
+    <string>${x(input.signingCertificate)}</string>`
+      : '');
+
   return `${PLIST_HEADER}<dict>
     <key>method</key>
     <string>${x(input.method)}</string>
@@ -149,9 +164,9 @@ ${profiles
     <key>compileBitcode</key>
     <false/>
     <key>uploadSymbols</key>
-    <false/>
+    ${input.appStore ? '<true/>' : '<false/>'}
     <key>stripSwiftSymbols</key>
-    <true/>${profileDict}
+    <true/>${appStoreKeys}${profileDict}
 </dict>
 </plist>
 `;

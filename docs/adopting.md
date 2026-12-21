@@ -124,6 +124,8 @@ These names are fixed. Your project consumes them as they are — there is nothi
 
 The profile setting name is built from the extension's own bundle-id segment, uppercased: a target whose id is `io.acme.app.dev.uploadwidget` gets `JETBRIDGE_PROFILE_UPLOADWIDGET`. The app itself, which owns the base id, gets `JETBRIDGE_PROFILE_APP`.
 
+An App Store build (`ota.exportMethod: "app-store"`) needs none of this wiring. jetbridge sets `CODE_SIGN_STYLE`, `CODE_SIGN_IDENTITY` and `PROVISIONING_PROFILE_SPECIFIER` itself, scoped to each app and extension target whose bundle id `project.pbxproj` spells out for the archive configuration. Every other target, Swift packages included, keeps its own values.
+
 ## Hooks
 
 `hooks` holds shell commands, run in the project root. `preBuild` and `postBuild` run around the build in `install` and `link`. `postInstall` runs once for each device or simulator that took the build in `install`, after every install has run, and reads the install from its environment:
@@ -153,6 +155,8 @@ The profile setting name is built from the extension's own bundle-id segment, up
 | `JETBRIDGE_BRANCH`       | the branch it was built from               |
 | `JETBRIDGE_GIT_COMMIT`   | the full commit SHA, or empty outside git  |
 | `JETBRIDGE_GIT_DIRTY`    | `true` when tracked files had changes      |
+
+For an App Store build, a URL the publisher did not return is empty.
 
 A hook that fails fails the command.
 

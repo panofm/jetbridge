@@ -306,7 +306,27 @@ the export produced no .ipa in <path>.
   Check that ota.exportMethod matches a certificate this machine holds.
 ```
 
-`ota.exportMethod` is `ad-hoc` by default. `enterprise` needs an Enterprise account and a distribution certificate to match.
+`ota.exportMethod` is `development` by default. `ad-hoc`, `enterprise` and `app-store` need a distribution certificate. `enterprise` also needs an Enterprise account.
+
+**An App Store build that cannot sign**
+
+```
+no App Store Connect distribution certificate matches a signing identity in this keychain.
+```
+
+Import the team's Apple Distribution certificate and its private key (`.p12`) into the keychain. jetbridge does not create one.
+
+```
+<bundle id> is not registered with Apple, so no App Store profile can sign it.
+```
+
+The archive holds a bundle whose id the team has not registered. Register it under Identifiers on developer.apple.com, with the capabilities the target uses.
+
+```
+the exported .ipa does not carry version 1.4.0 (42) in every bundle
+```
+
+A bundle in the `.ipa` reports another version than `--marketing-version` / `--build-number`, or than the app. The message lists each one. App Store Connect rejects the upload in this case.
 
 **A dirty working tree during `jetbridge link`**
 

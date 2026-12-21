@@ -14,6 +14,8 @@ import {
   ensureCapabilities,
   enabledDeviceIds,
   ensureProfile,
+  findBundleId,
+  localCertificate,
   localCertificateId,
   profileDirectory,
   profileNameFor,
@@ -300,6 +302,58 @@ describe('localCertificateId', () => {
   });
 });
 
+describe('localCertificate for an App Store export', () => {
+  it('returns the thumbprint xcodebuild signs with', async () => {
+    const boundary = boundaryWithCredentials();
+    const { client, calls } = recordingClient([certificatesListing(['MINE', MINE_DER])]);
+    expect(await localCertificate(boundary, client, 'DISTRIBUTION', { appStore: true })).toEqual({
+      id: 'MINE',
+      sha1: thumbprint(MINE_DER),
+    });
+    expect(calls[0]!.path).toContain('filter[certificateType]=DISTRIBUTION');
+  });
+
+  it('never suggests a development export, and never offers to create a certificate', async () => {
+    const boundary = boundaryWithCredentials();
+    const { client, calls } = recordingClient([certificatesListing(['OTHER', OTHER_DER])]);
+    const failure = localCertificate(boundary, client, 'DISTRIBUTION', { appStore: true });
+    await expect(failure).rejects.toThrow(/Apple Distribution certificate/);
+    await expect(failure).rejects.not.toThrow(/development|Manage Certificates/);
+    expect(calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+});
+
+describe('findBundleId', () => {
+  it('fails on an error from Apple rather than reading it as "not registered"', async () => {
+    const { client } = recordingClient([{ match: '/v1/bundleIds?filter', status: 401 }]);
+    await expect(findBundleId(client, 'io.acme.app')).rejects.toThrow(/401/);
+  });
+
+  it('reads past a first page of longer ids that share the prefix', async () => {
+    const longer = ['dev', 'share', 'widget', 'intents', 'watch'].map((segment) => ({
+      id: `ROW_${segment}`,
+      attributes: { identifier: `io.acme.app.${segment}` },
+    }));
+    const { client, calls } = recordingClient([
+      {
+        match: '/v1/bundleIds?filter',
+        status: 200,
+        body: {
+          data: longer,
+          links: { next: 'https://api.appstoreconnect.apple.com/v1/bundleIds?cursor=2' },
+        },
+      },
+      {
+        match: 'cursor=2',
+        status: 200,
+        body: { data: [{ id: 'APP_ROW', attributes: { identifier: 'io.acme.app' } }] },
+      },
+    ]);
+    expect(await findBundleId(client, 'io.acme.app')).toBe('APP_ROW');
+    expect(calls.map((call) => call.path)[1]).toBe('/v1/bundleIds?cursor=2');
+  });
+});
+
 describe('enabledDeviceIds', () => {
   it('asks only for enabled iOS devices', async () => {
     const { client, calls } = recordingClient([
@@ -436,6 +490,41 @@ describe('ensureProfile', () => {
     const result = await ensureProfile(boundary, client, options, now);
     expect(mutations(calls)).toEqual(['DELETE /v1/profiles/OLD', 'POST /v1/profiles']);
     expect(result.uuid).toBe('UUID-NEW');
+  });
+
+  it('reuses an App Store profile without asking which devices it names', async () => {
+    const boundary = fakeBoundary({ homedir: '/home/dev' });
+    const { client, calls } = recordingClient([
+      existingProfile({ profileType: 'IOS_APP_STORE' }),
+      ...linkage([]).slice(0, 2),
+    ]);
+    const result = await ensureProfile(
+      boundary,
+      client,
+      { ...options, deviceIds: [], profileType: 'IOS_APP_STORE' },
+      now,
+    );
+    expect(mutations(calls)).toEqual([]);
+    expect(result.uuid).toBe('UUID-OLD');
+    expect(calls.some((call) => call.path.includes('/relationships/devices'))).toBe(false);
+  });
+
+  it('finds its profile past a first page of longer names', async () => {
+    const boundary = fakeBoundary({ homedir: '/home/dev' });
+    const { client, calls } = recordingClient([
+      {
+        match: '/v1/profiles?filter',
+        status: 200,
+        body: {
+          data: [{ id: 'X', attributes: { name: 'Acme wave app2' } }],
+          links: { next: 'https://api.appstoreconnect.apple.com/v1/profiles?cursor=2' },
+        },
+      },
+      { ...existingProfile(), match: 'profiles?cursor=2' },
+      ...linkage(['D1', 'D2']),
+    ]);
+    expect((await ensureProfile(boundary, client, options, now)).uuid).toBe('UUID-OLD');
+    expect(mutations(calls)).toEqual([]);
   });
 
   it('ignores a prefix match on the name', async () => {

@@ -135,10 +135,30 @@ describe('rejections', () => {
         ...minimal,
         ota: {
           storage: { bucket: 'b', publicBaseUrl: 'https://x.example.com' },
-          exportMethod: 'app-store',
+          exportMethod: 'testflight',
         },
       }),
     ).toContainEqual(expect.stringContaining('exportMethod'));
+  });
+
+  it('takes app-store with a publisher', () => {
+    const result = parseConfig({
+      ...minimal,
+      ota: { exportMethod: 'app-store', publisher: { url: 'https://figura.test/builds' } },
+    });
+    expect(result.ok && result.config.ota?.exportMethod).toBe('app-store');
+  });
+
+  it('refuses app-store with a bucket, which only serves installs', () => {
+    expect(
+      errorsFor({
+        ...minimal,
+        ota: {
+          storage: { bucket: 'b', publicBaseUrl: 'https://x.example.com' },
+          exportMethod: 'app-store',
+        },
+      }),
+    ).toEqual([expect.stringMatching(/^ota\.exportMethod: .*ota\.publisher/)]);
   });
 
   it('reports every problem at once rather than the first', () => {

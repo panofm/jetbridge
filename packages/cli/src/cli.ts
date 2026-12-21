@@ -19,6 +19,7 @@ import { simInstall } from './sim.js';
 import { assertSingleSegment, displayNameFor, sanitizeName, sanitizeSuffix } from './variant.js';
 import { branchSuffix } from './git.js';
 import { listHostTrees, pruneHostTrees, removeHostTrees, type BuildHost } from './remote.js';
+import { VERSION_PATTERN } from './versions.js';
 import { wiredInstall } from './wired.js';
 
 interface VariantOptions {
@@ -149,6 +150,14 @@ const parseSuffix = (value: string): string => {
   }
   if (!/[A-Za-z0-9]/.test(value)) {
     throw new InvalidArgumentError('must contain letters or digits');
+  }
+  return value;
+};
+
+/** App Store Connect takes one to three dot-separated integers for both. */
+const parseVersion = (value: string): string => {
+  if (!VERSION_PATTERN.test(value)) {
+    throw new InvalidArgumentError('one to three dot-separated integers, e.g. 1.4.0 or 42');
   }
   return value;
 };
@@ -304,13 +313,31 @@ machine(program.command('link'))
   .option('-c, --configuration <name>', 'build configuration')
   .option('--verbose', 'stream the whole xcodebuild log instead of the quiet one')
   .option('--derived-data <path>', 'build here instead of the per-variant cache')
+  .option(
+    '--marketing-version <version>',
+    'CFBundleShortVersionString for the app and every extension',
+    parseVersion,
+  )
+  .option(
+    '--build-number <number>',
+    'CFBundleVersion for the app and every extension (default: the current Unix time)',
+    parseVersion,
+  )
   .action(async (options) => {
     const { boundary, project } = open();
+    if (
+      project.config.ota?.exportMethod === 'app-store' &&
+      (options.suffix !== undefined || options.name !== undefined)
+    ) {
+      fail("an App Store build is the project's own app, so it takes no --suffix or --name");
+    }
     await otaInstall(boundary, project, {
       ...resolveVariant(boundary, project, options),
       configuration: options.configuration,
       verbose: Boolean(options.verbose),
       derivedData: options.derivedData,
+      marketingVersion: options.marketingVersion,
+      buildNumber: options.buildNumber,
     });
   });
 
