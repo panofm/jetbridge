@@ -205,6 +205,8 @@ PRODUCT_BUNDLE_IDENTIFIER = io.acme.app.dev$(JETBRIDGE_SUFFIX).uploadwidget
 PROVISIONING_PROFILE_SPECIFIER = $(JETBRIDGE_PROFILE_UPLOADWIDGET)
 ```
 
+An app with an extension also needs each target's `PRODUCT_BUNDLE_IDENTIFIER` in the project file: the target's `settings` in `project.yml`, or its **Build Settings** in Xcode. jetbridge derives the extension's segment from there and does not read xcconfig files for it.
+
 ### Without xcconfig files
 
 If the project sets build settings in the Xcode UI, do the same four lines by hand. Select the target and open **Build Settings**.
@@ -284,7 +286,7 @@ An extension ships inside the app, so it needs its own bundle id, its own regist
 "targets": [{ "name": "Acme" }, { "name": "UploadWidget" }]
 ```
 
-The segment comes from the project. jetbridge reads each target's `PRODUCT_BUNDLE_IDENTIFIER` and takes the part after the app's id, so a project like this:
+The segment comes from the project. jetbridge reads each target's `PRODUCT_BUNDLE_IDENTIFIER` from the project file, resolves `$(JETBRIDGE_SUFFIX)` to nothing and any other setting to the value the project file gives it, and takes the part after the app's id, so a project like this:
 
 ```
 app        io.acme.app.dev

@@ -43,6 +43,12 @@ describe('build settings that reference other build settings', () => {
     ).toBe('io.acme.app.dev.wave');
   });
 
+  it('resolves the ${…} spelling, alone or mixed with $(…)', () => {
+    expect(expandSettingRefs('${A}', { A: 'io.acme.app' })).toBe('io.acme.app');
+    expect(expandSettingRefs('${A}.$(B)', { A: 'io.acme', B: 'app' })).toBe('io.acme.app');
+    expect(expandSettingRefs('${NOWHERE}', {})).toBe('${NOWHERE}');
+  });
+
   it('resolves a chain of references', () => {
     expect(expandSettingRefs('$(A)', { A: '$(B)', B: 'io.acme.app' })).toBe('io.acme.app');
   });

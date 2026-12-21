@@ -300,7 +300,7 @@ const isExtension = (productType: string | undefined): boolean =>
  * worth showing.
  */
 /**
- * Resolve `$(OTHER_SETTING)` references against the same configuration.
+ * Resolve `$(OTHER_SETTING)` and `${OTHER_SETTING}` references against the same configuration.
  *
  * A project that supports variant builds necessarily templates its bundle id —
  * `io.acme.app.dev$(JETBRIDGE_SUFFIX)` — and defines the referenced setting
@@ -316,12 +316,17 @@ export function expandSettingRefs(
   values: Record<string, string>,
   depth = 0,
 ): string {
-  if (depth > 4 || !value.includes('$(')) return value;
-  const expanded = value.replace(/\$\(([A-Za-z_][A-Za-z0-9_]*)\)/g, (whole, name: string) =>
-    name in values ? values[name]! : whole,
+  if (depth > 4 || !hasSettingRef(value)) return value;
+  const expanded = value.replace(
+    /\$(?:\(([A-Za-z_][A-Za-z0-9_]*)\)|\{([A-Za-z_][A-Za-z0-9_]*)\})/g,
+    (whole, round?: string, curly?: string) => values[(round ?? curly)!] ?? whole,
   );
   return expanded === value ? value : expandSettingRefs(expanded, values, depth + 1);
 }
+
+/** True while a value still depends on a setting only xcodebuild can resolve. */
+export const hasSettingRef = (value: string): boolean =>
+  value.includes('$(') || value.includes('${');
 
 export function settingValue(
   settings: Record<string, Record<string, string>>,
