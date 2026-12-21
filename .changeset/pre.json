@@ -6,6 +6,7 @@
   },
   "changesets": [
     "app-by-product-name",
+    "app-store-export",
     "build-host",
     "certificate-by-thumbprint",
     "cold-pandas-argue",
