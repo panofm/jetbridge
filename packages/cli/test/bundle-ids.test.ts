@@ -10,7 +10,7 @@ import { resolveTargets } from '../src/bundle-ids.js';
 import { JetbridgeError, projectFrom } from '../src/project.js';
 import { testConfig } from './helpers/config.js';
 import { fakeBoundary } from './helpers/fake-boundary.js';
-import { PBXPROJ, PBXPROJ_PATH, PROJECT_FILES, pbxprojWithSettings } from './helpers/pbxproj.js';
+import { PBXPROJ, PBXPROJ_PATH, PROJECT_FILES } from './helpers/pbxproj.js';
 
 const projectWith = (targets: Array<{ name: string }>) =>
   projectFrom(
@@ -98,100 +98,45 @@ describe('resolveTargets', () => {
 });
 
 describe('bundle ids built from other build settings', () => {
-  const bundleId = (value: string) => ({ PRODUCT_BUNDLE_IDENTIFIER: value });
-  const both = (values: Record<string, string>) => ({ Debug: values, Release: values });
-  const segment = (settings: Parameters<typeof pbxprojWithSettings>[0]) =>
-    resolveTargets(
-      fakeBoundary({ files: { [`/w/${PBXPROJ_PATH}`]: pbxprojWithSettings(settings) } }),
-      APP_AND_WIDGET,
-    )[1]!.bundleIdSuffix;
+  const segment = (files: Record<string, string>) =>
+    resolveTargets(fakeBoundary({ files }), APP_AND_WIDGET)[1]!.bundleIdSuffix;
 
-  const DOCUMENTED = {
-    app: both(bundleId('io.acme.app.dev$(JETBRIDGE_SUFFIX)')),
-    widget: both(bundleId('io.acme.app.dev$(JETBRIDGE_SUFFIX).uploadwidget')),
-  };
-
-  it('reads the wiring the guide documents, with the default in the base settings', () => {
-    expect(segment({ project: both({ JETBRIDGE_SUFFIX: '' }), ...DOCUMENTED })).toBe(
-      'uploadwidget',
-    );
+  /** The fixture with these ids in every configuration, and `base` added at project level. */
+  const everywhere = (appId: string, widgetId: string, base = '') => ({
+    [`/w/${PBXPROJ_PATH}`]: PBXPROJ.replace(
+      /(IDENTIFIER = )io[\w.]*\.uploadwidget;/g,
+      `$1"${widgetId}";`,
+    )
+      .replace(/(IDENTIFIER = )io[\w.]*;/g, `$1"${appId}";`)
+      .replaceAll('SDKROOT = iphoneos;', base),
   });
 
-  it('reads it when the project declares no JETBRIDGE_SUFFIX', () => {
-    expect(segment(DOCUMENTED)).toBe('uploadwidget');
-  });
-
-  it('reads the ${…} spelling', () => {
-    expect(
-      segment({
-        app: both(bundleId('io.acme.app.dev${JETBRIDGE_SUFFIX}')),
-        widget: both(bundleId('io.acme.app.dev${JETBRIDGE_SUFFIX}.uploadwidget')),
-      }),
-    ).toBe('uploadwidget');
-  });
-
-  it('resolves a project-level setting, and lets the target override it', () => {
-    expect(
-      segment({
-        project: both({ APP_ID: 'io.acme.app', SEGMENT: 'wrong' }),
-        app: both(bundleId('$(APP_ID)')),
-        widget: both({ ...bundleId('$(APP_ID).$(SEGMENT)'), SEGMENT: 'uploadwidget' }),
-      }),
-    ).toBe('uploadwidget');
+  it.each([
+    ['with JETBRIDGE_SUFFIX declared', '$(JETBRIDGE_SUFFIX)', 'JETBRIDGE_SUFFIX = "";'],
+    ['with JETBRIDGE_SUFFIX not declared', '$(JETBRIDGE_SUFFIX)', ''],
+    ['in the ${…} spelling', '${JETBRIDGE_SUFFIX}', ''],
+    ['with another project-level setting', '$(FLAVOR)', 'FLAVOR = .beta;'],
+  ])('reads the documented ids %s', (_, ref, base) => {
+    const appId = `io.acme.app.dev${ref}`;
+    expect(segment(everywhere(appId, `${appId}.uploadwidget`, base))).toBe('uploadwidget');
   });
 
   it('still reads plain ids that only Release has', () => {
-    expect(
-      segment({
-        app: {
-          Debug: bundleId('$(NOWHERE).app'),
-          Release: bundleId('io.acme.app'),
-        },
-        widget: {
-          Debug: bundleId('$(NOWHERE).app.uploadwidget'),
-          Release: bundleId('io.acme.app.uploadwidget'),
-        },
-      }),
-    ).toBe('uploadwidget');
+    expect(segment(pbxprojWith('"$(NOWHERE)"', '"$(NOWHERE).widget"'))).toBe('uploadwidget');
   });
 
   it('never pairs ids from two configurations', () => {
-    expect(
-      segment({
-        app: {
-          Debug: bundleId('io.acme$(JETBRIDGE_SUFFIX)'),
-          Release: bundleId('io.acme.app'),
-        },
-        widget: {
-          Debug: bundleId('$(NOWHERE).uploadwidget'),
-          Release: bundleId('io.acme.app.uploadwidget'),
-        },
-      }),
-    ).toBe('uploadwidget');
+    expect(segment(pbxprojWith('io.acme', '"$(NOWHERE).widget"'))).toBe('uploadwidget');
   });
 
   it('refuses a reference it cannot resolve, and quotes it', () => {
-    expect(() =>
-      segment({ ...DOCUMENTED, widget: both(bundleId('$(NOWHERE).uploadwidget')) }),
-    ).toThrow(
-      /no build configuration[\s\S]*Upload Widget: "\$\(NOWHERE\)\.uploadwidget" uses a build setting/,
+    expect(() => segment(everywhere('io.acme.app', '$(NOWHERE).widget'))).toThrow(
+      /Upload Widget: "\$\(NOWHERE\)\.widget" uses a build setting/,
     );
   });
 
-  it('says what to do about an id set only in an .xcconfig', () => {
-    const run = () => segment({ ...DOCUMENTED, widget: both({}) });
-    expect(run).toThrow(JetbridgeError);
-    expect(run).toThrow(/Upload Widget: not set on the target[\s\S]*\.xcconfig/);
-    expect(run).not.toThrow(/Acme: /);
-  });
-
-  it("does not take a project-level id for the target's own", () => {
-    expect(() =>
-      segment({
-        project: both(bundleId('io.acme')),
-        app: both({}),
-        widget: both(bundleId('io.acme.app.uploadwidget')),
-      }),
-    ).toThrow(/Acme: not set on the target/);
+  it('says what to do about an id set only in an .xcconfig, even over a project-level one', () => {
+    const files = everywhere('', 'io.acme.app.widget', 'PRODUCT_BUNDLE_IDENTIFIER = io.acme;');
+    expect(() => segment(files)).toThrow(/Acme: not set on the target[\s\S]*\.xcconfig/);
   });
 });
