@@ -17,7 +17,7 @@ import type { Boundary } from './boundary.js';
 import type { TargetConfig } from './config.js';
 import { projectSpecName, ungeneratedAdvice } from './project-layout.js';
 import { fail, type Project } from './project.js';
-import { projectFacts } from './xcodeproject.js';
+import { projectFacts, resolvedBundleId } from './xcodeproject.js';
 
 /** A configured target plus the bundle-id segment the project gives it. */
 export interface ResolvedTarget extends TargetConfig {
@@ -73,19 +73,33 @@ function bundleIdsFrom(
   }
 
   const order = [...facts.projectConfigurations, ...facts.allConfigurations];
+  let closest: { configuration: string; gaps: string[] } | undefined;
   for (const configuration of order) {
     const found: Record<string, string> = {};
+    const gaps: string[] = [];
     for (const target of targets) {
       const pbxTarget = facts.targets.find((t) => t.name === target.name)!;
-      const id = pbxTarget.settings[configuration]?.PRODUCT_BUNDLE_IDENTIFIER;
-      // A setting reference resolves to an id only xcodebuild can compute.
-      if (id && !id.includes('$(') && !id.includes('${')) found[target.name] = id;
+      // The target's own setting only: its .xcconfig could override a project-level id.
+      const own = pbxTarget.settings[configuration]?.PRODUCT_BUNDLE_IDENTIFIER;
+      const id = own && resolvedBundleId(facts, pbxTarget, configuration);
+      if (id) found[target.name] = id;
+      else {
+        gaps.push(
+          own
+            ? `${target.name}: "${own}" uses a build setting the project file does not resolve`
+            : `${target.name}: not set on the target in the project file`,
+        );
+      }
     }
-    if (Object.keys(found).length === targets.length) return found;
+    if (gaps.length === 0) return found;
+    if (!closest || gaps.length < closest.gaps.length) closest = { configuration, gaps };
   }
   fail(
     'no build configuration in the project gives every target a PRODUCT_BUNDLE_IDENTIFIER, ' +
-      'so the extension bundle ids cannot be derived.',
+      'so the extension bundle ids cannot be derived.\n' +
+      (closest ? `  In ${closest.configuration}:\n    ${closest.gaps.join('\n    ')}\n` : '') +
+      '  jetbridge does not read .xcconfig files for this. Set PRODUCT_BUNDLE_IDENTIFIER in each\n' +
+      "  target's own build settings; with XcodeGen, that is the target's settings in project.yml.",
   );
 }
 

@@ -8,7 +8,6 @@
  */
 import { connect, type AscClient } from './asc.js';
 import type { Boundary } from './boundary.js';
-import { expandSettingRefs } from './detect.js';
 import { fail, type Project } from './project.js';
 import {
   ensureProfile,
@@ -16,7 +15,7 @@ import {
   localCertificate,
   type LocalCertificate,
 } from './provision.js';
-import { projectFacts } from './xcodeproject.js';
+import { projectFacts, resolvedBundleId } from './xcodeproject.js';
 
 export const APP_STORE_PROFILE_TYPE = 'IOS_APP_STORE';
 
@@ -62,15 +61,8 @@ export function projectBundleIds(
   const found = new Set<string>();
   for (const target of facts.targets) {
     if (!SIGNED_PRODUCT.test(target.productType ?? '')) continue;
-    const settings: Record<string, string> = {
-      ...facts.projectSettings[configuration],
-      ...target.settings[configuration],
-      JETBRIDGE_SUFFIX: '',
-    };
-    const raw = settings.PRODUCT_BUNDLE_IDENTIFIER;
-    if (!raw) continue;
-    const bundleId = expandSettingRefs(raw, settings);
-    if (/^[A-Za-z0-9.-]+$/.test(bundleId)) found.add(bundleId);
+    const bundleId = resolvedBundleId(facts, target, configuration);
+    if (bundleId && /^[A-Za-z0-9.-]+$/.test(bundleId)) found.add(bundleId);
   }
   return [...found];
 }

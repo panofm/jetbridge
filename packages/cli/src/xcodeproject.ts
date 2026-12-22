@@ -17,7 +17,14 @@
  */
 import { relative, resolve } from 'node:path';
 import type { Boundary } from './boundary.js';
-import { parsePbxproj, settingValue, type PbxprojFacts } from './detect.js';
+import {
+  expandSettingRefs,
+  hasSettingRef,
+  parsePbxproj,
+  settingValue,
+  type PbxprojFacts,
+  type PbxTarget,
+} from './detect.js';
 import { fail, type Project } from './project.js';
 
 /**
@@ -49,6 +56,25 @@ export function projectFacts(boundary: Boundary, project: Project): PbxprojFacts
   } catch {
     return null;
   }
+}
+
+/**
+ * A target's plain-build bundle id in `configuration`, or undefined when the
+ * project file sets none or a reference in it stays unresolved.
+ */
+export function resolvedBundleId(
+  facts: PbxprojFacts,
+  target: PbxTarget,
+  configuration: string,
+): string | undefined {
+  const settings: Record<string, string> = {
+    ...facts.projectSettings[configuration],
+    ...target.settings[configuration],
+    // Only a variant build passes one, on the command line.
+    JETBRIDGE_SUFFIX: '',
+  };
+  const id = expandSettingRefs(settings.PRODUCT_BUNDLE_IDENTIFIER ?? '', settings);
+  return id && !hasSettingRef(id) ? id : undefined;
 }
 
 /**
@@ -109,8 +135,7 @@ export function targetEntitlements(
     const pbxTarget = facts.targets.find((candidate) => candidate.name === target.name);
     if (!pbxTarget) continue;
     const raw = settingValue(pbxTarget.settings, 'CODE_SIGN_ENTITLEMENTS', preferred)?.value;
-    // A build setting reference resolves to a path only xcodebuild can compute.
-    if (!raw || raw.includes('$(') || raw.includes('${')) continue;
+    if (!raw || hasSettingRef(raw)) continue;
     found[target.name] = { raw, rootRelative: relative(project.root, resolve(iosDir, raw)) };
   }
   return found;

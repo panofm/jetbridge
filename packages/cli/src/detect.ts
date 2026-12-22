@@ -300,7 +300,7 @@ const isExtension = (productType: string | undefined): boolean =>
  * worth showing.
  */
 /**
- * Resolve `$(OTHER_SETTING)` references against the same configuration.
+ * Resolve `$(OTHER_SETTING)` and `${OTHER_SETTING}` references against the same configuration.
  *
  * A project that supports variant builds necessarily templates its bundle id —
  * `io.acme.app.dev$(JETBRIDGE_SUFFIX)` — and defines the referenced setting
@@ -316,12 +316,17 @@ export function expandSettingRefs(
   values: Record<string, string>,
   depth = 0,
 ): string {
-  if (depth > 4 || !value.includes('$(')) return value;
-  const expanded = value.replace(/\$\(([A-Za-z_][A-Za-z0-9_]*)\)/g, (whole, name: string) =>
-    name in values ? values[name]! : whole,
+  if (depth > 4 || !hasSettingRef(value)) return value;
+  const expanded = value.replace(
+    /\$(?:\(([A-Za-z_][A-Za-z0-9_]*)\)|\{([A-Za-z_][A-Za-z0-9_]*)\})/g,
+    (whole, round?: string, curly?: string) => values[(round ?? curly)!] ?? whole,
   );
   return expanded === value ? value : expandSettingRefs(expanded, values, depth + 1);
 }
+
+/** True while a value still depends on a setting only xcodebuild can resolve. */
+export const hasSettingRef = (value: string): boolean =>
+  value.includes('$(') || value.includes('${');
 
 export function settingValue(
   settings: Record<string, Record<string, string>>,
@@ -346,7 +351,7 @@ export function settingValue(
 
 /** A path inside the project root, or nothing — the schema refuses the rest. */
 function insideRoot(root: string, base: string, value: string): string | undefined {
-  if (value.includes('$(') || value.includes('${')) return undefined;
+  if (hasSettingRef(value)) return undefined;
   const absolute = isAbsolute(value) ? value : resolve(base, value);
   const rel = relative(root, absolute);
   if (!rel || rel.startsWith('..') || isAbsolute(rel)) return undefined;
@@ -518,7 +523,7 @@ export function detectProject(boundary: Boundary, options: DetectOptions): Detec
   const bundleId = app
     ? settingValue(app.settings, 'PRODUCT_BUNDLE_IDENTIFIER', preferred)
     : undefined;
-  if (bundleId?.value.includes('$(')) {
+  if (bundleId && hasSettingRef(bundleId.value)) {
     warnings.push(
       `${pbxSource}: PRODUCT_BUNDLE_IDENTIFIER is built from other build settings ` +
         `("${bundleId.value}"), so it has to be given by hand.`,
@@ -536,7 +541,7 @@ export function detectProject(boundary: Boundary, options: DetectOptions): Detec
   const displayName = app
     ? settingValue(app.settings, 'INFOPLIST_KEY_CFBundleDisplayName', preferred)
     : undefined;
-  if (displayName && !displayName.value.includes('$(')) {
+  if (displayName && !hasSettingRef(displayName.value)) {
     detection.displayName = { value: displayName.value, source: pbxSource };
   } else if (app) {
     detection.displayName = { value: app.name, source: pbxSource };
@@ -601,7 +606,7 @@ export function detectProject(boundary: Boundary, options: DetectOptions): Detec
       name: target.name,
       ...(target.productType ? { productType: target.productType } : {}),
       isApp,
-      ...(id && !id.includes('$(') ? { bundleId: id } : {}),
+      ...(id && !hasSettingRef(id) ? { bundleId: id } : {}),
       ...(suffix ? { bundleIdSuffix: suffix } : {}),
       ...(relativeEntitlements
         ? { entitlements: { value: relativeEntitlements, source: pbxSource } }
