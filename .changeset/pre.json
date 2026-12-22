@@ -8,6 +8,7 @@
     "app-by-product-name",
     "app-store-export",
     "build-host",
+    "bundle-id-setting-refs",
     "certificate-by-thumbprint",
     "cold-pandas-argue",
     "missing-command-fails",
