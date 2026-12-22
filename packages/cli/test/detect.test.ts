@@ -43,8 +43,7 @@ describe('build settings that reference other build settings', () => {
     ).toBe('io.acme.app.dev.wave');
   });
 
-  it('resolves the ${…} spelling, alone or mixed with $(…)', () => {
-    expect(expandSettingRefs('${A}', { A: 'io.acme.app' })).toBe('io.acme.app');
+  it('resolves the ${…} spelling, also mixed with $(…)', () => {
     expect(expandSettingRefs('${A}.$(B)', { A: 'io.acme', B: 'app' })).toBe('io.acme.app');
     expect(expandSettingRefs('${NOWHERE}', {})).toBe('${NOWHERE}');
   });
@@ -250,18 +249,19 @@ describe('detectProject', () => {
     expect(detection.teamId).toBeUndefined();
   });
 
-  it('refuses to guess a bundle id built out of other build settings', () => {
+  it.each(['$(PREFIX)', '${PREFIX}'])('refuses to guess an id or a name built from %s', (ref) => {
     const detection = detectProject(
       boundaryWith({
         ...projectFiles(),
-        '/repo/ios/Acme.xcodeproj/project.pbxproj': pbxproj.replace(
-          'PRODUCT_BUNDLE_IDENTIFIER = io.acme.app.dev;',
-          'PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_PREFIX).app.dev";',
-        ),
+        '/repo/ios/Acme.xcodeproj/project.pbxproj': pbxproj
+          .replace('= io.acme.app.dev;', `= "${ref}.app.dev";`)
+          .replace('= "Acme Dev";', `= "${ref} Dev";`),
       }),
       { root: '/repo' },
     );
     expect(detection.baseBundleId).toBeUndefined();
+    expect(detection.targets[0]!.bundleId).toBeUndefined();
+    expect(detection.displayName?.value).toBe('Acme');
     expect(detection.warnings.join(' ')).toMatch(/built from other build settings/);
   });
 

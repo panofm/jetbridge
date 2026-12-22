@@ -135,8 +135,7 @@ export function targetEntitlements(
     const pbxTarget = facts.targets.find((candidate) => candidate.name === target.name);
     if (!pbxTarget) continue;
     const raw = settingValue(pbxTarget.settings, 'CODE_SIGN_ENTITLEMENTS', preferred)?.value;
-    // A build setting reference resolves to a path only xcodebuild can compute.
-    if (!raw || raw.includes('$(') || raw.includes('${')) continue;
+    if (!raw || hasSettingRef(raw)) continue;
     found[target.name] = { raw, rootRelative: relative(project.root, resolve(iosDir, raw)) };
   }
   return found;

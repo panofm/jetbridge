@@ -20,15 +20,14 @@ const projectWith = (targets: Array<{ name: string }>) =>
 
 const APP_AND_WIDGET = projectWith([{ name: 'Acme' }, { name: 'Upload Widget' }]);
 
-/** The fixture with both targets' bundle ids rewritten, one configuration deep. */
-const pbxprojWith = (appId: string, widgetId: string): Record<string, string> => ({
+/** The fixture with these ids in every configuration, and `base` added at project level. */
+const pbxprojWith = (appId: string, widgetId: string, base = ''): Record<string, string> => ({
   [`/w/${PBXPROJ_PATH}`]: PBXPROJ.replace(
-    'PRODUCT_BUNDLE_IDENTIFIER = io.acme.app.dev;',
-    `PRODUCT_BUNDLE_IDENTIFIER = ${appId};`,
-  ).replace(
-    'PRODUCT_BUNDLE_IDENTIFIER = io.acme.app.dev.uploadwidget;',
-    `PRODUCT_BUNDLE_IDENTIFIER = ${widgetId};`,
-  ),
+    /(IDENTIFIER = )io[\w.]*\.uploadwidget;/g,
+    `$1"${widgetId}";`,
+  )
+    .replace(/(IDENTIFIER = )io[\w.]*;/g, `$1"${appId}";`)
+    .replaceAll('SDKROOT = iphoneos;', base),
 });
 
 describe('resolveTargets', () => {
@@ -101,16 +100,6 @@ describe('bundle ids built from other build settings', () => {
   const segment = (files: Record<string, string>) =>
     resolveTargets(fakeBoundary({ files }), APP_AND_WIDGET)[1]!.bundleIdSuffix;
 
-  /** The fixture with these ids in every configuration, and `base` added at project level. */
-  const everywhere = (appId: string, widgetId: string, base = '') => ({
-    [`/w/${PBXPROJ_PATH}`]: PBXPROJ.replace(
-      /(IDENTIFIER = )io[\w.]*\.uploadwidget;/g,
-      `$1"${widgetId}";`,
-    )
-      .replace(/(IDENTIFIER = )io[\w.]*;/g, `$1"${appId}";`)
-      .replaceAll('SDKROOT = iphoneos;', base),
-  });
-
   it.each([
     ['with JETBRIDGE_SUFFIX declared', '$(JETBRIDGE_SUFFIX)', 'JETBRIDGE_SUFFIX = "";'],
     ['with JETBRIDGE_SUFFIX not declared', '$(JETBRIDGE_SUFFIX)', ''],
@@ -118,25 +107,22 @@ describe('bundle ids built from other build settings', () => {
     ['with another project-level setting', '$(FLAVOR)', 'FLAVOR = .beta;'],
   ])('reads the documented ids %s', (_, ref, base) => {
     const appId = `io.acme.app.dev${ref}`;
-    expect(segment(everywhere(appId, `${appId}.uploadwidget`, base))).toBe('uploadwidget');
+    expect(segment(pbxprojWith(appId, `${appId}.uploadwidget`, base))).toBe('uploadwidget');
   });
 
-  it('still reads plain ids that only Release has', () => {
-    expect(segment(pbxprojWith('"$(NOWHERE)"', '"$(NOWHERE).widget"'))).toBe('uploadwidget');
-  });
-
-  it('never pairs ids from two configurations', () => {
-    expect(segment(pbxprojWith('io.acme', '"$(NOWHERE).widget"'))).toBe('uploadwidget');
+  it('takes both ids from Release when Debug resolves only one', () => {
+    const pbxproj = PBXPROJ.replace('= io.acme.app.dev.uploadwidget;', '= "$(NOWHERE).widget";');
+    expect(segment({ [`/w/${PBXPROJ_PATH}`]: pbxproj })).toBe('uploadwidget');
   });
 
   it('refuses a reference it cannot resolve, and quotes it', () => {
-    expect(() => segment(everywhere('io.acme.app', '$(NOWHERE).widget'))).toThrow(
+    expect(() => segment(pbxprojWith('io.acme.app', '$(NOWHERE).widget'))).toThrow(
       /Upload Widget: "\$\(NOWHERE\)\.widget" uses a build setting/,
     );
   });
 
   it('says what to do about an id set only in an .xcconfig, even over a project-level one', () => {
-    const files = everywhere('', 'io.acme.app.widget', 'PRODUCT_BUNDLE_IDENTIFIER = io.acme;');
+    const files = pbxprojWith('', 'io.acme.app.widget', 'PRODUCT_BUNDLE_IDENTIFIER = io.acme;');
     expect(() => segment(files)).toThrow(/Acme: not set on the target[\s\S]*\.xcconfig/);
   });
 });

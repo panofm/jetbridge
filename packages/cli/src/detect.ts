@@ -351,7 +351,7 @@ export function settingValue(
 
 /** A path inside the project root, or nothing — the schema refuses the rest. */
 function insideRoot(root: string, base: string, value: string): string | undefined {
-  if (value.includes('$(') || value.includes('${')) return undefined;
+  if (hasSettingRef(value)) return undefined;
   const absolute = isAbsolute(value) ? value : resolve(base, value);
   const rel = relative(root, absolute);
   if (!rel || rel.startsWith('..') || isAbsolute(rel)) return undefined;
@@ -523,7 +523,7 @@ export function detectProject(boundary: Boundary, options: DetectOptions): Detec
   const bundleId = app
     ? settingValue(app.settings, 'PRODUCT_BUNDLE_IDENTIFIER', preferred)
     : undefined;
-  if (bundleId?.value.includes('$(')) {
+  if (bundleId && hasSettingRef(bundleId.value)) {
     warnings.push(
       `${pbxSource}: PRODUCT_BUNDLE_IDENTIFIER is built from other build settings ` +
         `("${bundleId.value}"), so it has to be given by hand.`,
@@ -541,7 +541,7 @@ export function detectProject(boundary: Boundary, options: DetectOptions): Detec
   const displayName = app
     ? settingValue(app.settings, 'INFOPLIST_KEY_CFBundleDisplayName', preferred)
     : undefined;
-  if (displayName && !displayName.value.includes('$(')) {
+  if (displayName && !hasSettingRef(displayName.value)) {
     detection.displayName = { value: displayName.value, source: pbxSource };
   } else if (app) {
     detection.displayName = { value: app.name, source: pbxSource };
@@ -606,7 +606,7 @@ export function detectProject(boundary: Boundary, options: DetectOptions): Detec
       name: target.name,
       ...(target.productType ? { productType: target.productType } : {}),
       isApp,
-      ...(id && !id.includes('$(') ? { bundleId: id } : {}),
+      ...(id && !hasSettingRef(id) ? { bundleId: id } : {}),
       ...(suffix ? { bundleIdSuffix: suffix } : {}),
       ...(relativeEntitlements
         ? { entitlements: { value: relativeEntitlements, source: pbxSource } }
