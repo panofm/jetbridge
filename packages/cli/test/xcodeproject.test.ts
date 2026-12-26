@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { JetbridgeError, projectFrom, type Project } from '../src/project.js';
 import {
   assertConfiguration,
+  automaticDistribution,
   projectConfigurations,
   projectFacts,
   targetEntitlements,
@@ -42,6 +43,43 @@ describe('projectConfigurations', () => {
 
   it('is null when the file is not a property list', () => {
     expect(projectConfigurations(withProject('nonsense'), project)).toBeNull();
+  });
+});
+
+describe('automaticDistribution', () => {
+  const release = (...settings: string[]) =>
+    withProject(
+      PBXPROJ.replace(
+        'PRODUCT_BUNDLE_IDENTIFIER = io.acme.app;',
+        `PRODUCT_BUNDLE_IDENTIFIER = io.acme.app;\n${settings.join('\n')}`,
+      ),
+    );
+  const AUTOMATIC = 'CODE_SIGN_STYLE = Automatic;';
+  const PLAIN = 'CODE_SIGN_IDENTITY = "Apple Distribution";';
+  const DEVICE = '"CODE_SIGN_IDENTITY[sdk=iphoneos*]"';
+
+  it.each<[string, boolean, string[]]>([
+    ['automatic with a distribution identity', true, [AUTOMATIC, PLAIN]],
+    [
+      'the older spelling, for devices only',
+      true,
+      [AUTOMATIC, `${DEVICE} = "iPhone Distribution";`],
+    ],
+    [
+      'a development identity for devices',
+      false,
+      [AUTOMATIC, PLAIN, `${DEVICE} = "iPhone Developer";`],
+    ],
+    ['manual', false, ['CODE_SIGN_STYLE = Manual;', PLAIN]],
+    ['no style of its own', false, [PLAIN]],
+  ])('%s: %s', (_name, expected, settings) => {
+    const boundary = release(...settings);
+    expect(automaticDistribution(boundary, project, 'Release')).toBe(expected);
+    expect(automaticDistribution(boundary, project, 'Debug')).toBe(false);
+  });
+
+  it('is false for a project it cannot read', () => {
+    expect(automaticDistribution(fakeBoundary(), project, 'Release')).toBe(false);
   });
 });
 

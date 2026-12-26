@@ -59,13 +59,14 @@ export function projectFacts(boundary: Boundary, project: Project): PbxprojFacts
 }
 
 /**
- * A target's plain-build bundle id in `configuration`, or undefined when the
+ * What a plain build of `target` uses for one setting, or undefined when the
  * project file sets none or a reference in it stays unresolved.
  */
-export function resolvedBundleId(
+function resolvedSetting(
   facts: PbxprojFacts,
   target: PbxTarget,
   configuration: string,
+  name: string,
 ): string | undefined {
   const settings: Record<string, string> = {
     ...facts.projectSettings[configuration],
@@ -73,8 +74,40 @@ export function resolvedBundleId(
     // Only a variant build passes one, on the command line.
     JETBRIDGE_SUFFIX: '',
   };
-  const id = expandSettingRefs(settings.PRODUCT_BUNDLE_IDENTIFIER ?? '', settings);
-  return id && !hasSettingRef(id) ? id : undefined;
+  const value = expandSettingRefs(settings[name] ?? '', settings);
+  return value && !hasSettingRef(value) ? value : undefined;
+}
+
+export const resolvedBundleId = (
+  facts: PbxprojFacts,
+  target: PbxTarget,
+  configuration: string,
+): string | undefined => resolvedSetting(facts, target, configuration, 'PRODUCT_BUNDLE_IDENTIFIER');
+
+/**
+ * Whether a target names a distribution identity while its signing is automatic.
+ * xcodebuild refuses that pair, so the project cannot sign this build itself.
+ */
+export function automaticDistribution(
+  boundary: Boundary,
+  project: Project,
+  configuration: string,
+): boolean {
+  const facts = projectFacts(boundary, project);
+  if (!facts) return false;
+  return facts.targets.some((target) => {
+    if (resolvedSetting(facts, target, configuration, 'CODE_SIGN_STYLE') !== 'Automatic') {
+      return false;
+    }
+    // Any value on the target beats the project's; at one level the device's own beats the plain.
+    const identity = [target.settings[configuration], facts.projectSettings[configuration]]
+      .flatMap((level) => [
+        level?.['CODE_SIGN_IDENTITY[sdk=iphoneos*]'],
+        level?.['CODE_SIGN_IDENTITY'],
+      ])
+      .find((value) => value !== undefined);
+    return /^(Apple|iPhone) Distribution\b/.test(identity ?? '');
+  });
 }
 
 /**
