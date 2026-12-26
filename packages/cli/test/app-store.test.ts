@@ -1,11 +1,13 @@
 /**
- * `ota.exportMethod: "app-store"` signs the project's own bundle ids with App
- * Store profiles and hands the .ipa to a publisher. Apple, xcodebuild and the
- * server are fakes; what is asserted is every request and command line.
+ * `ota.exportMethod: "app-store"`, and an ad hoc link whose project cannot sign
+ * itself, sign the project's own bundle ids with named profiles. Apple,
+ * xcodebuild and the server are fakes; what is asserted is every request and
+ * command line.
  */
 import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  adHocProfileName,
   appStoreExportMethod,
   appStoreProfileName,
   parseXcodeVersion,
@@ -24,7 +26,7 @@ import {
   type StubbedCommand,
   type StubbedRequest,
 } from './helpers/fake-boundary.js';
-import { PROJECT_FILES } from './helpers/pbxproj.js';
+import { PBXPROJ, PBXPROJ_PATH, PROJECT_FILES } from './helpers/pbxproj.js';
 
 const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const KEY_PEM = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
@@ -140,14 +142,19 @@ interface Shipped {
  * leave behind, so the steps after them read real input.
  */
 function releaseBoundary(
-  options: { requests?: StubbedRequest[]; shipped?: Shipped; watch?: boolean } = {},
+  options: {
+    requests?: StubbedRequest[];
+    shipped?: Shipped;
+    watch?: boolean;
+    files?: Record<string, string>;
+  } = {},
 ): FakeBoundary {
   const boundary = fakeBoundary({
     homedir: '/home/dev',
     now: 1_760_000_000,
     env: { ASC_API_KEY_ID: 'KEY1', ASC_API_ISSUER_ID: 'ISSUER1', FIGURA_TOKEN: 'fig_secret' },
     files: {
-      ...PROJECT_FILES,
+      ...(options.files ?? PROJECT_FILES),
       '/home/dev/.appstoreconnect/private_keys/AuthKey_KEY1.p8': KEY_PEM,
     },
     commands: commandStubs,
@@ -254,6 +261,17 @@ describe('the bundle ids an App Store build signs', () => {
       new Set(),
     );
     expect(variants[0]!.profiles.map((profile) => profile.id)).toEqual(['P2']);
+
+    const adHoc = groupVariants(
+      [{ id: 'R1', identifier: 'io.acme.app.dev.hoc', name: 'Ad Hoc' }],
+      [
+        { id: 'P1', name: adHocProfileName('io.acme.app'), createdDate: '' },
+        { id: 'P2', name: 'Ad hoc app', createdDate: '' },
+      ],
+      testConfig({ variant: { displayName: 'Ad Dev' } }),
+      new Set(),
+    );
+    expect(adHoc[0]!.profiles.map((profile) => profile.id)).toEqual(['P2']);
   });
 });
 
@@ -450,5 +468,128 @@ describe('an App Store link', () => {
     const boundary = releaseBoundary();
     await expect(release(boundary, { suffix: 'wave' })).rejects.toThrow(JetbridgeError);
     expect(boundary.calls).toEqual([]);
+  });
+});
+
+describe('a plain ad hoc link', () => {
+  const adHoc = projectFrom(
+    '/w/jetbridge.config.json',
+    testConfig({
+      variant: { displayName: 'Acme Dev', targets: [{ name: 'Acme' }, { name: 'Upload Widget' }] },
+      ota: { exportMethod: 'ad-hoc', publisher: { url: PUBLISHER, token: '${FIGURA_TOKEN}' } },
+    }),
+  );
+
+  /** The wiring docs/adopting.md asks for, with a distribution identity in Release. */
+  const signedWith = (style: string, identity: string): Record<string, string> => ({
+    [`/w/${PBXPROJ_PATH}`]: PBXPROJ.replace(
+      /PRODUCT_BUNDLE_IDENTIFIER = io\.acme\.app(\.uploadwidget)?;/g,
+      `$&
+				CODE_SIGN_IDENTITY = "${identity}";
+				CODE_SIGN_STYLE = "$(JETBRIDGE_SIGN_STYLE)";
+				JETBRIDGE_SIGN_STYLE = ${style};`,
+    ),
+  });
+
+  const MANIFEST = 'https://figura.test/ota/tok123/manifest.plist';
+  const requests = (devices = [{ id: 'D1' }, { id: 'D2' }]): StubbedRequest[] => [
+    ...appleStubs([{ method: 'GET', url: '/v1/devices?', body: { data: devices } }]),
+    {
+      method: 'POST',
+      url: '/complete',
+      body: {
+        id: 'bld_abc123def456',
+        installUrl: 'https://figura.test/ota/tok123',
+        indexUrl: 'https://figura.test/ota',
+        manifestUrl: MANIFEST,
+      },
+    },
+    { method: 'HEAD', url: MANIFEST, status: 200 },
+  ];
+
+  const link = (boundary: FakeBoundary) =>
+    otaInstall(boundary, adHoc, { suffix: '', displayName: 'Acme Dev' });
+
+  const conflicted = () =>
+    releaseBoundary({
+      requests: requests(),
+      files: signedWith('Automatic', 'Apple Distribution'),
+    });
+
+  it('signs with ad hoc profiles when the project pairs automatic signing with a distribution identity', async () => {
+    const boundary = conflicted();
+    const result = await link(boundary);
+
+    const created = appleRequests(boundary)
+      .filter((request) => request.method !== 'GET')
+      .map((request) => ({
+        path: new URL(request.url).pathname,
+        ...(JSON.parse(String(request.body)) as {
+          data: { attributes: object; relationships: object };
+        }),
+      }));
+    expect(created.map((request) => request.path)).toEqual(['/v1/profiles', '/v1/profiles']);
+    expect(created.map((request) => request.data.attributes)).toEqual([
+      { name: 'Ad Hoc io.acme.app', profileType: 'IOS_APP_ADHOC' },
+      { name: 'Ad Hoc io.acme.app.uploadwidget', profileType: 'IOS_APP_ADHOC' },
+    ]);
+    for (const request of created) {
+      expect(request.data.relationships).toMatchObject({
+        certificates: { data: [{ type: 'certificates', id: 'DIST' }] },
+        devices: {
+          data: [
+            { type: 'devices', id: 'D1' },
+            { type: 'devices', id: 'D2' },
+          ],
+        },
+      });
+    }
+
+    const archive = xcodebuild(boundary, 'archive');
+    expect(archive).toEqual(
+      expect.arrayContaining([
+        'JETBRIDGE_DISPLAY_NAME=Acme Dev',
+        'JETBRIDGE_STORE_STYLE_io_acme_app=Manual',
+        `JETBRIDGE_STORE_IDENTITY_io_acme_app=${DIST_SHA1}`,
+        'JETBRIDGE_STORE_PROFILE_io_acme_app=UUID-1',
+        'JETBRIDGE_STORE_STYLE_io_acme_app_uploadwidget=Manual',
+      ]),
+    );
+    for (const args of [archive, xcodebuild(boundary, '-exportArchive')]) {
+      expect(args).not.toContain('-allowProvisioningUpdates');
+    }
+
+    const options = boundary.fs.read(`${WORK}/exportOptions.plist`);
+    expect(options).toContain('<key>method</key>\n    <string>ad-hoc</string>');
+    expect(options).toContain('<key>signingStyle</key>\n    <string>manual</string>');
+    expect(options).toContain('<key>io.acme.app.uploadwidget</key>');
+    expect(options).not.toContain('manageAppVersionAndBuildNumber');
+    expect(result.installUrl).toBe('https://figura.test/ota/tok123');
+  });
+
+  it.each([
+    ['automatic signing with a development identity', 'Automatic', 'Apple Development'],
+    ['manual signing', 'Manual', 'Apple Distribution'],
+  ])("leaves a project's own signing alone: %s", async (_name, style, identity) => {
+    const boundary = releaseBoundary({
+      requests: requests(),
+      files: signedWith(style, identity),
+    });
+    await link(boundary);
+
+    expect(appleRequests(boundary)).toEqual([]);
+    const archive = xcodebuild(boundary, 'archive');
+    expect(archive).toContain('-allowProvisioningUpdates');
+    expect(archive.some((arg) => arg.startsWith('CODE_SIGN'))).toBe(false);
+    expect(boundary.fs.read(`${WORK}/exportOptions.plist`)).toContain('<string>automatic</string>');
+  });
+
+  it('fails before the archive when no device is registered', async () => {
+    const boundary = releaseBoundary({
+      requests: requests([]),
+      files: signedWith('Automatic', 'Apple Distribution'),
+    });
+    await expect(link(boundary)).rejects.toThrow(/no enabled iOS devices/);
+    expect(xcodebuild(boundary, 'archive')).toEqual([]);
   });
 });

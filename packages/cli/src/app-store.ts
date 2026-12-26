@@ -1,6 +1,7 @@
 /**
- * App Store export: the project's own bundle ids, signed by App Store profiles
- * over the team's distribution certificate.
+ * The project's own bundle ids, signed by named profiles over the team's
+ * distribution certificate: every App Store export, and an ad hoc link whose
+ * project cannot sign itself.
  *
  * Nothing here creates a certificate or registers a bundle id. A shipping app's
  * identifiers already exist, and its certificate belongs to the team, so a
@@ -13,17 +14,17 @@ import {
   ensureProfile,
   findBundleId,
   localCertificate,
+  requireDeviceIds,
   type LocalCertificate,
 } from './provision.js';
 import { projectFacts, resolvedBundleId } from './xcodeproject.js';
 
-export const APP_STORE_PROFILE_TYPE = 'IOS_APP_STORE';
-
 /**
- * Starts with a capital letter, so `bundles prune` (which matches
+ * Both names start with two capitalized words, so `bundles prune` (which matches
  * `<prefix> <lowercase slug> `) never takes one for a variant's profile.
  */
 export const appStoreProfileName = (bundleId: string): string => `App Store ${bundleId}`;
+export const adHocProfileName = (bundleId: string): string => `Ad Hoc ${bundleId}`;
 
 /** `Xcode 16.2` → `[16, 2]`; null when the output names no version. */
 export function parseXcodeVersion(output: string): [number, number] | null {
@@ -72,10 +73,10 @@ export const signingKey = (bundleId: string): string =>
   bundleId.replace(/[^A-Za-z0-9_]/g, '_').replace(/^[0-9]/, '_');
 
 /**
- * Archive settings that sign each provisioned bundle with its App Store profile
+ * Archive settings that sign each provisioned bundle with its named profile
  * and leave every other target, Swift packages included, at its own values.
  */
-export function appStoreArchiveSettings(profiles: AppStoreProfile[], identity: string): string[] {
+export function ownIdArchiveSettings(profiles: OwnIdProfile[], identity: string): string[] {
   const scoped = (setting: string, prefix: string): string =>
     `${setting}=$(${prefix}_$(PRODUCT_BUNDLE_IDENTIFIER:c99extidentifier):default=$(inherited))`;
   return [
@@ -90,40 +91,62 @@ export function appStoreArchiveSettings(profiles: AppStoreProfile[], identity: s
   ];
 }
 
-export interface AppStoreProfile {
+export interface OwnIdProfile {
   bundleId: string;
   name: string;
   uuid: string;
 }
 
-export interface AppStoreSigning {
+export interface OwnIdSigning {
   client: AscClient;
   certificate: LocalCertificate;
+  profileType: 'IOS_APP_STORE' | 'IOS_APP_ADHOC';
+  profileName: (bundleId: string) => string;
+  /** Empty for an App Store profile, which names no devices. */
+  deviceIds: string[];
   /** Bundle id → profile, so a bundle id is provisioned once per run. */
-  profiles: Map<string, AppStoreProfile>;
+  profiles: Map<string, OwnIdProfile>;
 }
 
 /** The distribution certificate this keychain can sign with, or a failure saying so. */
-export async function appStoreSigning(
-  boundary: Boundary,
-  project: Project,
-): Promise<AppStoreSigning> {
+export async function appStoreSigning(boundary: Boundary, project: Project): Promise<OwnIdSigning> {
   const client = connect(boundary, project.config);
   const certificate = await localCertificate(boundary, client, 'DISTRIBUTION', { appStore: true });
-  return { client, certificate, profiles: new Map() };
+  return {
+    client,
+    certificate,
+    profileType: 'IOS_APP_STORE',
+    profileName: appStoreProfileName,
+    deviceIds: [],
+    profiles: new Map(),
+  };
+}
+
+/** The same for an ad hoc link, whose profiles name every enabled device. */
+export async function adHocSigning(boundary: Boundary, project: Project): Promise<OwnIdSigning> {
+  const client = connect(boundary, project.config);
+  const certificate = await localCertificate(boundary, client, 'DISTRIBUTION');
+  return {
+    client,
+    certificate,
+    profileType: 'IOS_APP_ADHOC',
+    profileName: adHocProfileName,
+    deviceIds: await requireDeviceIds(client),
+    profiles: new Map(),
+  };
 }
 
 /**
- * An App Store profile for each bundle id, reusing a matching one. With
- * `skipUnregistered`, an id Apple does not know is left out instead of failing.
+ * A profile for each bundle id, reusing a matching one. With `skipUnregistered`,
+ * an id Apple does not know is left out instead of failing.
  */
-export async function provisionAppStore(
+export async function provisionOwnIds(
   boundary: Boundary,
-  signing: AppStoreSigning,
+  signing: OwnIdSigning,
   bundleIds: string[],
   options: { skipUnregistered?: boolean } = {},
-): Promise<AppStoreProfile[]> {
-  const profiles: AppStoreProfile[] = [];
+): Promise<OwnIdProfile[]> {
+  const profiles: OwnIdProfile[] = [];
   for (const bundleId of bundleIds) {
     let profile = signing.profiles.get(bundleId);
     if (!profile) {
@@ -131,17 +154,17 @@ export async function provisionAppStore(
       if (!rowId) {
         if (options.skipUnregistered) continue;
         fail(
-          `${bundleId} is not registered with Apple, so no App Store profile can sign it.\n` +
+          `${bundleId} is not registered with Apple, so no profile can sign it.\n` +
             '  Register it under Identifiers on developer.apple.com, then re-run.',
         );
       }
-      const name = appStoreProfileName(bundleId);
+      const name = signing.profileName(bundleId);
       const { uuid } = await ensureProfile(boundary, signing.client, {
         name,
         bundleRowId: rowId,
         certificateId: signing.certificate.id,
-        deviceIds: [],
-        profileType: APP_STORE_PROFILE_TYPE,
+        deviceIds: signing.deviceIds,
+        profileType: signing.profileType,
       });
       profile = { bundleId, name, uuid };
       signing.profiles.set(bundleId, profile);
@@ -151,8 +174,8 @@ export async function provisionAppStore(
   return profiles;
 }
 
-/** What to change when an App Store archive cannot sign. Empty for unrelated failures. */
-export function appStoreArchiveHint(output: string): string {
+/** What to change when an archive with named profiles cannot sign. Empty for unrelated failures. */
+export function ownIdArchiveHint(output: string): string {
   if (
     !/doesn't include signing certificate|No profiles for|requires a provisioning profile|No signing certificate/i.test(
       output,
@@ -161,7 +184,7 @@ export function appStoreArchiveHint(output: string): string {
     return '';
   }
   return (
-    '\n\n  jetbridge signs an App Store archive with its own profiles only for app and extension' +
+    '\n\n  jetbridge signs this archive with its own profiles only for app and extension' +
     '\n  targets whose bundle id project.pbxproj spells out and Apple has registered. Any' +
     "\n  other target signs with the project's own settings, and xcodebuild may not create" +
     '\n  profiles or certificates for it.'

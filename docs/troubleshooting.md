@@ -317,7 +317,7 @@ no App Store Connect distribution certificate matches a signing identity in this
 Import the team's Apple Distribution certificate and its private key (`.p12`) into the keychain. jetbridge does not create one.
 
 ```
-<bundle id> is not registered with Apple, so no App Store profile can sign it.
+<bundle id> is not registered with Apple, so no profile can sign it.
 ```
 
 The archive holds a bundle whose id the team has not registered. Register it under Identifiers on developer.apple.com, with the capabilities the target uses.
