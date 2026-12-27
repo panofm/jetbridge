@@ -14,14 +14,15 @@
  */
 import { join } from 'node:path';
 import {
-  appStoreArchiveHint,
-  appStoreArchiveSettings,
+  adHocSigning,
   appStoreExportMethod,
   appStoreSigning,
   installedXcode,
+  ownIdArchiveHint,
+  ownIdArchiveSettings,
   projectBundleIds,
-  provisionAppStore,
-  type AppStoreProfile,
+  provisionOwnIds,
+  type OwnIdProfile,
 } from './app-store.js';
 import { requireCredentials } from './asc.js';
 import { fillTemplate, readTemplate } from './assets.js';
@@ -63,7 +64,7 @@ import {
 import { publisherToken, publishToServer, type PublishedRecord } from './publisher.js';
 import { bundleIdFor } from './variant.js';
 import { derivedDataPath, scratchPath } from './wired.js';
-import { assertConfiguration } from './xcodeproject.js';
+import { assertConfiguration, automaticDistribution } from './xcodeproject.js';
 import {
   archivedBundles,
   assertVersions,
@@ -365,9 +366,9 @@ export interface ArchiveRequest {
   buildNumber: string;
   /** `MARKETING_VERSION`; the project's own when absent. */
   marketingVersion?: string;
-  /** App Store profiles and the distribution identity's SHA-1, scoped per bundle id. */
-  appStore?: { profiles: AppStoreProfile[]; identity: string };
-  /** Let xcodebuild create profiles. Off for an App Store archive. */
+  /** Named profiles and the distribution identity's SHA-1, scoped per bundle id. */
+  ownIds?: { profiles: OwnIdProfile[]; identity: string };
+  /** Let xcodebuild create profiles. Off when `ownIds` names them. */
   provisioningUpdates?: boolean;
   /** Drop `-quiet` from the archive, so the whole log streams out. */
   verbose?: boolean;
@@ -408,10 +409,10 @@ export function archiveArgs(
     ...variantSettings(request.suffix, request.displayName),
     ...signSettings(request.suffix, request.profiles, resolveTargets(boundary, project)),
     // A bare CODE_SIGN_IDENTITY here would reach every Swift package target too
-    // ("Signing for "GoogleUtilities_…" requires a development team"). Only the
-    // App Store archive sets it, scoped per bundle id.
-    ...(request.appStore
-      ? appStoreArchiveSettings(request.appStore.profiles, request.appStore.identity)
+    // ("Signing for "GoogleUtilities_…" requires a development team"). Only
+    // `ownIds` sets it, scoped per bundle id.
+    ...(request.ownIds
+      ? ownIdArchiveSettings(request.ownIds.profiles, request.ownIds.identity)
       : []),
     ...(request.provisioningUpdates === false
       ? []
@@ -425,8 +426,8 @@ export function archiveArgs(
  * xcodebuild refresh a profile that went stale because a certificate was
  * rotated or a device was registered after it was minted. Without it the export
  * fails with "profile doesn't include signing certificate" and the only fix is
- * Xcode's Organizer by hand. An App Store export names every profile, so it
- * runs without it and xcodebuild cannot create anything on the account.
+ * Xcode's Organizer by hand. An export that names every profile runs without it,
+ * so xcodebuild cannot create anything on the account.
  */
 export function exportArgs(
   boundary: Boundary,
@@ -510,8 +511,8 @@ async function runArchive(
       const output = `${result.stdout}\n${result.stderr}`;
       fail(
         `xcodebuild archive failed:\n${explainBuildFailure(result.stdout, result.stderr)}` +
-          (request.profileType === PROFILE_TYPES['app-store']
-            ? appStoreArchiveHint(output)
+          (request.ownIds
+            ? ownIdArchiveHint(output)
             : signingIdentityHint(request.profileType, output)),
       );
     }
@@ -687,23 +688,36 @@ export async function otaInstall(
   // each target's bundle id, and it is the step that mutates the Apple account.
   await generateProject(boundary, project);
 
+  // Read here because a generated project does not exist before this point.
+  const plainAdHoc =
+    ota.exportMethod === 'ad-hoc' &&
+    !options.suffix &&
+    automaticDistribution(boundary, project, configuration);
+  if (plainAdHoc) {
+    report.note(
+      `${configuration} pairs automatic signing with a distribution identity, which xcodebuild ` +
+        'refuses — signing with ad hoc profiles from Apple instead',
+    );
+  }
+
   // Before the archive, which signs with these profiles; a missing certificate
   // fails here. An unregistered id is skipped, and fails at export if archived.
-  const appStoreSetup = appStore
-    ? await report.run('provision', 'provisioned', async (step) => {
-        const signing = await appStoreSigning(boundary, project);
-        const made = await provisionAppStore(
-          boundary,
-          signing,
-          projectBundleIds(boundary, project, configuration),
-          { skipUnregistered: true },
-        );
-        step.data({ profiles: made.map((profile) => profile.name) });
-        step.detail(made.map((profile) => profile.name).join(' + ') || 'after the archive');
-        return { signing, made };
-      })
-    : null;
-  const signing = appStoreSetup?.signing ?? null;
+  const ownIds =
+    appStore || plainAdHoc
+      ? await report.run('provision', 'provisioned', async (step) => {
+          const signing = await (appStore ? appStoreSigning : adHocSigning)(boundary, project);
+          const made = await provisionOwnIds(
+            boundary,
+            signing,
+            projectBundleIds(boundary, project, configuration),
+            { skipUnregistered: true },
+          );
+          step.data({ profiles: made.map((profile) => profile.name) });
+          step.detail(made.map((profile) => profile.name).join(' + ') || 'after the archive');
+          return { signing, made };
+        })
+      : null;
+  const signing = ownIds?.signing ?? null;
 
   // Ad hoc profiles, not development ones: a development profile signs an app
   // that installs down a cable and refuses to install over the air.
@@ -741,12 +755,12 @@ export async function otaInstall(
     verbose: options.verbose,
     profileType: PROFILE_TYPES[ota.exportMethod],
     gitSha: options.gitSha ?? stampSetting(stamp),
-    ...(appStoreSetup
+    ...(ownIds
       ? {
           provisioningUpdates: false,
-          appStore: {
-            profiles: appStoreSetup.made,
-            identity: appStoreSetup.signing.certificate.sha1,
+          ownIds: {
+            profiles: ownIds.made,
+            identity: ownIds.signing.certificate.sha1,
           },
         }
       : {}),
@@ -774,18 +788,18 @@ export async function otaInstall(
     // A bundle the project file does not spell out is found here.
     if (archived.some((id) => !signing.profiles.has(id))) {
       await report.run('provision', 'provisioned', () =>
-        provisionAppStore(boundary, signing, archived),
+        provisionOwnIds(boundary, signing, archived),
       );
     }
-    const made = await provisionAppStore(boundary, signing, archived);
+    const made = await provisionOwnIds(boundary, signing, archived);
     boundary.fs.write(
       optionsPlist,
       renderExportOptionsPlist({
         teamId: config.project.teamId,
-        method: appStoreExportMethod(await installedXcode(boundary)),
+        method: appStore ? appStoreExportMethod(await installedXcode(boundary)) : ota.exportMethod,
         provisioningProfiles: Object.fromEntries(made.map((p) => [p.bundleId, p.uuid])),
         signingCertificate: signing.certificate.sha1,
-        appStore: true,
+        appStore,
       }),
     );
   } else {

@@ -232,6 +232,17 @@ export async function enabledDeviceIds(client: AscClient): Promise<string[]> {
   return rowsOr(devices, 'list registered devices', 200).map((device) => device.id);
 }
 
+export async function requireDeviceIds(client: AscClient): Promise<string[]> {
+  const deviceIds = await enabledDeviceIds(client);
+  if (deviceIds.length === 0) {
+    fail(
+      'no enabled iOS devices are registered on this team, so a profile would install nowhere.\n' +
+        '  Register the device once (plug it in and build from Xcode), then re-run.',
+    );
+  }
+  return deviceIds;
+}
+
 /**
  * A `.mobileprovision` is a CMS envelope wrapping a plist. Only the UUID is
  * needed, and it is the filename Xcode expects — so the embedded plist is
@@ -412,13 +423,7 @@ export async function provisionVariant(
   // the same answer each time, and each lookup is a round trip to Apple. The
   // certificate KIND has to match the profile type, or Apple rejects the pair.
   const certificateId = await localCertificateId(boundary, client, certificateTypeFor(profileType));
-  const deviceIds = await enabledDeviceIds(client);
-  if (deviceIds.length === 0) {
-    fail(
-      'no enabled iOS devices are registered on this team, so a profile would install nowhere.\n' +
-        '  Register the device once (plug it in and build from Xcode), then re-run.',
-    );
-  }
+  const deviceIds = await requireDeviceIds(client);
 
   const profiles: ProvisionedProfile[] = [];
   for (const { target, bundleId, rowId } of registered) {
